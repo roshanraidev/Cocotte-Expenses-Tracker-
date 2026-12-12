@@ -85,7 +85,7 @@ jobs:
               const fingerprints = {};
               for (const table of tables) {
                 const fields = table==='User' ? "to_jsonb(t)-'lastLoginAt'-'updatedAt'" : 'to_jsonb(t)';
-                const sql = 'SELECT ('+fields+')::text AS row FROM "'+table+'" t ORDER BY row';
+                const sql = 'SELECT ('+fields+')::text AS row FROM "'+table+'" t ORDER BY 1';
                 const hash = crypto.createHash('sha256');
                 for (const row of (await client.query(sql)).rows) hash.update(row.row).update('\n');
                 fingerprints[table] = hash.digest('hex');
