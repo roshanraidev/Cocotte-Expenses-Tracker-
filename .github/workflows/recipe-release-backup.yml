@@ -1,0 +1,94 @@
+name: Verify Cocotte production backup
+on:
+  push:
+    branches: [ops/recipe-release-backup]
+permissions: {}
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Create and verify a private PostgreSQL backup on Lightsail
+        env:
+          AWS_HOST: ${{ secrets.AWS_HOST }}
+          SSH_KEY: ${{ secrets.AWS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/cocotte-ssh"
+          ssh-keyscan -t ed25519 "$AWS_HOST" > "$RUNNER_TEMP/cocotte-host" 2>/dev/null
+          test "$(ssh-keygen -lf "$RUNNER_TEMP/cocotte-host" | awk '{print $2}' | sort -u)" = 'SHA256:D/0uRfW6LV1J/mVe0rJwIc9ZzRzn3eBzWXKSF74h6C8'
+          ssh -i "$RUNNER_TEMP/cocotte-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/cocotte-host" ubuntu@"$AWS_HOST" bash -se <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          cwd="$(systemctl show cocotte.service -p WorkingDirectory --value)"
+          test -n "$cwd"
+          cd "$cwd"
+          export APP_PID="$(systemctl show cocotte.service -p MainPID --value)"
+          test "$APP_PID" -gt 0
+          printf 'Running release: '; git rev-parse HEAD
+          git diff --quiet HEAD -- src prisma/migrations next.config.ts package.json package-lock.json
+          db_tools="$(pg_config --bindir)"
+          for tool in initdb pg_ctl pg_restore psql; do test -x "$db_tools/$tool"; done
+          install -d -m 700 "$HOME/.local/state/cocotte/backups"
+          export COCOTTE_BACKUP_DIR="$(mktemp -d "$HOME/.local/state/cocotte/backups/recipe-release.XXXXXXXX")"
+          backup="$COCOTTE_BACKUP_DIR"
+          systemctl cat cocotte.service > "$backup/cocotte.service.txt"
+          test ! -f .env || cp .env "$backup/dotenv"
+          cat "/proc/$APP_PID/environ" > "$backup/service.environment"
+          git rev-parse HEAD > "$backup/release.txt"
+          node >"$backup/source.log" 2>&1 <<'NODE' || { echo 'Production backup/catalog stage failed; see private server log.'; exit 1; }
+          const fs = require('node:fs');
+          const {spawnSync} = require('node:child_process');
+          const {Client} = require('pg');
+          const backup = process.env.COCOTTE_BACKUP_DIR;
+          const service = fs.readFileSync(backup+'/service.environment','utf8').split('\0');
+          const entry = service.find(x => x.startsWith('DATABASE_URL='));
+          const url = new URL(entry ? entry.slice(13) : require('dotenv').parse(fs.readFileSync('.env')).DATABASE_URL);
+          const allow = new Set(['schema','sslmode','sslcert','sslkey','sslrootcert','sslcrl','sslcrldir','channel_binding','connect_timeout','application_name']);
+          if ([...url.searchParams.keys()].some(key=>!allow.has(key))) throw Error('Unsupported connection parameter');
+          if ((url.searchParams.get('schema') ?? 'public') !== 'public') throw Error('Unexpected production schema');
+          const pgEnv = Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('PG')));
+          Object.assign(pgEnv,{PGHOST:url.hostname.replace(/^\[|\]$/g,''),PGPORT:url.port || '5432',
+            PGDATABASE:decodeURIComponent(url.pathname.slice(1)),PGUSER:decodeURIComponent(url.username),PGPASSWORD:decodeURIComponent(url.password)});
+          const keys = {sslmode:'PGSSLMODE',sslcert:'PGSSLCERT',sslkey:'PGSSLKEY',sslrootcert:'PGSSLROOTCERT',sslcrl:'PGSSLCRL',sslcrldir:'PGSSLCRLDIR',channel_binding:'PGCHANNELBINDING',connect_timeout:'PGCONNECT_TIMEOUT',application_name:'PGAPPNAME'};
+          for (const [key,value] of url.searchParams) if (keys[key]) pgEnv[keys[key]] = value;
+          const query = `SELECT
+            (SELECT count(*) FROM "Recipe") AS recipes,
+            (SELECT count(*) FROM "Recipe" WHERE "archivedAt" IS NOT NULL) AS archived,
+            (SELECT count(*) FROM "Recipe" WHERE "imageBytes" IS NOT NULL) AS photos,
+            (SELECT count(*) FROM "User") AS users,
+            (SELECT count(*) FROM "RecipeComponent") AS components,
+            (SELECT count(*) FROM "RestaurantRecipeLibrary") AS restaurant_orders,
+            (SELECT count(*) FROM "UserRecipeLibrary") AS user_preferences,
+            (SELECT count(*) FROM "Recipe" r LEFT JOIN "RecipeType" t ON t.id=r."typeId" AND t."restaurantId"=r."restaurantId" WHERE t.id IS NULL) AS orphan_categories`;
+          fs.writeFileSync(backup+'/counts.sql',query);
+          (async()=>{
+            const client = new Client({connectionString:url.href,connectionTimeoutMillis:5000});
+            await client.connect();
+            try {
+              await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+              const report = (await client.query(query)).rows[0];
+              if (report.orphan_categories !== '0') throw Error('Recipe category integrity check failed');
+              const history = (await client.query('SELECT migration_name,finished_at,rolled_back_at FROM "_prisma_migrations" ORDER BY started_at')).rows;
+              if (history.some(row=>!row.finished_at&&!row.rolled_back_at)) throw Error('Failed migration present');
+              fs.writeFileSync(backup+'/migration-ledger.json',JSON.stringify(history,null,2));
+              fs.writeFileSync(backup+'/counts.json',JSON.stringify(report));
+              const snapshot = (await client.query('SELECT pg_export_snapshot() AS id')).rows[0].id;
+              const dump = spawnSync('pg_dump',['--no-password','--format=custom','--snapshot='+snapshot,'--file='+backup+'/production.dump'],{env:pgEnv,stdio:'inherit'});
+              if (dump.status !== 0) throw Error('pg_dump failed');
+              await client.query('ROLLBACK');
+            } finally { await client.end(); }
+          })().catch(error=>{console.error(error.code||error.name,error.message);process.exitCode=1;});
+          NODE
+          "$db_tools/pg_restore" --list "$backup/production.dump" > "$backup/production.toc"
+          sha256sum "$backup/production.dump" > "$backup/production.sha256"
+          scratch="$(mktemp -d "$backup/restore.XXXXXXXX")"
+          trap '"$db_tools/pg_ctl" -D "$scratch/pg" -m fast stop >>"$backup/restore.log" 2>&1 || true; rm -rf -- "$scratch"' EXIT
+          "$db_tools/initdb" -D "$scratch/pg" -A trust --no-locale -E UTF8 > "$backup/restore.log" 2>&1
+          "$db_tools/pg_ctl" -D "$scratch/pg" -l "$scratch/postgres.log" -o "-h '' -k $scratch -p 55483" -w start >> "$backup/restore.log" 2>&1
+          "$db_tools/pg_restore" --exit-on-error --no-owner --no-privileges -h "$scratch" -p 55483 -d postgres "$backup/production.dump" >>"$backup/restore.log" 2>&1
+          "$db_tools/psql" -X -qAt -v ON_ERROR_STOP=1 -h "$scratch" -p 55483 -d postgres -f "$backup/counts.sql" > "$backup/restored-counts.txt"
+          node -e 'const f=require("node:fs");const d=process.argv[1];const counts=JSON.parse(f.readFileSync(d+"/counts.json"));if(Object.values(counts).join("|")!==f.readFileSync(d+"/restored-counts.txt","utf8").trim())process.exit(1); console.log("Verified backup counts:",JSON.stringify(counts));const ledger=JSON.parse(f.readFileSync(d+"/migration-ledger.json"));console.log("Applied historical migrations:", ledger.filter(x=>x.finished_at&&!x.rolled_back_at).map(x=>x.migration_name).join(", "));' "$backup"
+          printf 'Verified backup directory: %s\n' "$backup"
+          REMOTE
