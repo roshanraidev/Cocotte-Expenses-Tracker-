@@ -1,0 +1,265 @@
+// Runs against a fresh local PostgreSQL cluster and the production build.
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { chromium, devices, expect, webkit, type BrowserContext, type Page, type APIResponse } from '@playwright/test';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { Pool } from 'pg';
+import { PrismaClient } from '../src/generated/prisma/client';
+import { hashPassword } from '../src/lib/password';
+
+const exec = promisify(execFile);
+const root = await mkdtemp(join(tmpdir(), 'cocotte-app-review-'));
+const cluster = join(root, 'pg');
+const review = process.env.COCOTTE_TEST_SCREENSHOTS ?? join(tmpdir(), 'cocotte-app-screenshots');
+const url = 'postgresql://cocotte_browser@127.0.0.1:51951/postgres';
+const base = 'http://localhost:3186';
+const password = randomBytes(24).toString('hex');
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+const pool = new Pool({ connectionString: url });
+const photo = await readFile('public/icons/cocotte-192.png');
+const errors: string[] = [];
+let started = false;
+let app: ReturnType<typeof spawn> | undefined;
+let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+let safari: Awaited<ReturnType<typeof webkit.launch>> | undefined;
+
+async function signIn(page: Page, email: string, secret = password) {
+  await page.goto(base + '/');
+  await page.getByLabel('Email address', { exact: true }).fill(email);
+  await page.getByLabel('Password', { exact: true }).fill(secret);
+  await page.getByRole('button', { name: /Enter Cocotte/ }).click();
+  await expect(page).toHaveURL(base + '/recipes');
+}
+
+async function screen(page: Page, name: string) {
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: join(review, name + '.png'), animations: 'disabled' });
+}
+
+try {
+  await mkdir(review, { recursive: true });
+  await exec('initdb', ['-D', cluster, '-A', 'trust', '-U', 'cocotte_browser', '--no-locale']);
+  await exec('pg_ctl', ['-D', cluster, '-l', join(root, 'pg.log'), '-o', `-p 51951 -h 127.0.0.1 -k ${root}`, '-w', 'start']);
+  started = true;
+  for (const migration of (await readdir('prisma/migrations', { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()) {
+    await pool.query(await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
+  }
+
+  // The historical deployment allows one restaurant. Relax this fixture only to exercise isolation.
+  await pool.query('ALTER TABLE "Restaurant" DROP CONSTRAINT single_restaurant');
+  const passwordHash = await hashPassword(password);
+  await prisma.restaurant.createMany({ data: [{ id: 'restaurant', name: 'Cocotte' }, { id: 'other', name: 'Other Kitchen' }] });
+  await prisma.user.createMany({ data: [
+    { id: 'chef', name: 'Alex Chef', email: 'chef@example.test', passwordHash, restaurantId: 'restaurant', role: 'SUPER_USER' },
+    { id: 'viewer', name: 'Jamie Cook', email: 'viewer@example.test', passwordHash, restaurantId: 'restaurant', accessRole: 'VIEWER', permissionOverrides: { 'reports.view': false } },
+    { id: 'foreign', name: 'Foreign user', email: 'foreign@example.test', passwordHash, restaurantId: 'other' },
+  ] });
+  await prisma.recipeType.createMany({ data: [
+    { id: 'sauces', restaurantId: 'restaurant', name: 'Sauces & dressings' }, { id: 'prep', restaurantId: 'restaurant', name: 'Preparations' },
+    { id: 'other-type', restaurantId: 'other', name: 'Other recipes' },
+  ] });
+  await prisma.recipe.createMany({ data: [
+    { id: 'dressing', restaurantId: 'restaurant', typeId: 'sauces', name: 'Champagne Vinaigrette', sortOrder: 1,
+      ingredients: [{ name: 'Champagne vinegar', quantity: '200', unit: 'ml' }, { name: 'Dijon mustard', quantity: '30', unit: 'g' }, { name: 'Rapeseed oil', quantity: '0.25', unit: 'L' }],
+      beforeService: '1. Whisk the vinegar and mustard together.\n2. Slowly stream in the oil while whisking until emulsified.', onOrder: 'Season and dress just before serving.', allergens: 'Mustard', mayContain: 'Celery', suitability: 'Vegan' },
+    { id: 'stock', restaurantId: 'restaurant', typeId: 'prep', name: 'Roasted Vegetable Stock', ingredients: [], sortOrder: 2 },
+    { id: 'shallots', restaurantId: 'restaurant', typeId: 'prep', name: 'Pickled Shallots', ingredients: [], sortOrder: 3 },
+    { id: 'hidden', restaurantId: 'other', typeId: 'other-type', name: 'Foreign recipe', ingredients: [], imageMime: 'image/png', imageBytes: photo },
+  ] });
+
+  app = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', '3186'], {
+    env: { ...process.env, DATABASE_URL: url }, stdio: 'ignore',
+  });
+  await expect.poll(async () => {
+    try { return (await fetch(base + '/api/health')).status; } catch { return 0; }
+  }, { timeout: 15_000 }).toBe(200);
+
+  browser = await chromium.launch({ executablePath: process.env.COCOTTE_TEST_CHROMIUM });
+  if (process.env.COCOTTE_TEST_WEBKIT === '1') safari = await webkit.launch();
+  const desktop = await browser.newContext({ viewport: { width: 1440, height: 950 }, reducedMotion: 'reduce' });
+  const page = await desktop.newPage();
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(base + '/login');
+  await screen(page, 'desktop-login');
+  await signIn(page, 'chef@example.test');
+  await expect(page.getByRole('navigation', { name: 'Main navigation' }).locator('a')).toHaveText([
+    'RecipesRecipes', 'User ManagementUser Management', 'Access SettingsAccess Settings', 'SettingsSettings',
+  ]);
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Save as restaurant default' }).click();
+  await expect(page.getByText('Restaurant default order saved.')).toBeVisible();
+  assert.deepEqual((await prisma.restaurantRecipeLibrary.findUniqueOrThrow({ where: { restaurantId: 'restaurant' } })).recipeIds, ['dressing', 'stock', 'shallots']);
+  await screen(page, 'desktop-library');
+  await page.getByRole('link', { name: 'Champagne Vinaigrette', exact: true }).click();
+  await expect(page.getByText('0.25', { exact: true })).toBeVisible();
+  await expect(page.getByText('Mustard', { exact: true })).toBeVisible();
+  await expect(page.getByText('Season and dress just before serving.')).toBeVisible();
+  await screen(page, 'desktop-recipe');
+
+  for (const [label, profile] of [['Desktop', null], ['Android', devices['Pixel 7']], ['iPhone', devices['iPhone 15']]] as const) {
+    const engine = label === 'iPhone' ? safari ?? browser : browser;
+    const context: BrowserContext = profile ? await engine.newContext({ ...profile, reducedMotion: 'reduce' }) : desktop;
+    const tab = profile ? await context.newPage() : page;
+    if (profile) {
+      tab.on('pageerror', error => errors.push(error.message));
+      await signIn(tab, 'chef@example.test');
+    }
+    if (label === 'iPhone') {
+      await screen(tab, 'mobile-library');
+      await tab.getByRole('link', { name: 'Champagne Vinaigrette', exact: true }).click();
+      await screen(tab, 'mobile-recipe');
+    }
+    await tab.goto(base + '/recipes/edit');
+    await tab.getByLabel('Recipe name').fill(label + ' upload');
+    await tab.locator('select[name=typeId]').selectOption('sauces');
+    await tab.getByLabel('Ingredients').fill('Lemon | 2 | each');
+    await tab.getByLabel('Preparation / Method').fill('Whisk to combine.');
+    await tab.getByLabel('Allergens', { exact: true }).fill('Mustard');
+    await tab.locator('input[type=file]').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: photo });
+    await tab.getByRole('button', { name: 'Save recipe' }).click();
+    await expect(tab).toHaveURL(base + '/recipes');
+    const recipe = await prisma.recipe.findFirstOrThrow({ where: { name: label + ' upload' } });
+    assert.deepEqual(recipe.imageBytes, new Uint8Array(photo));
+    const image: APIResponse = await context.request.get(base + '/recipes/' + recipe.id + '/image');
+    assert.equal(image.status(), 200);
+    assert.match(image.headers()['cache-control'], /private.*no-store/);
+    assert.deepEqual(await image.body(), photo);
+    if (profile) await context.close();
+  }
+
+  await page.goto(base + '/recipes/edit?id=dressing');
+  await page.getByLabel('Recipe name').fill('Classic Champagne Vinaigrette');
+  await page.getByRole('button', { name: 'Save recipe' }).click();
+  await expect(page).toHaveURL(base + '/recipes');
+  await page.getByLabel('Actions for Classic Champagne Vinaigrette').click();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Archive recipe', exact: true }).click();
+  await expect(page).toHaveURL(/notice=archived/);
+  await page.goto(base + '/recipes?tab=archived');
+  await page.getByRole('button', { name: 'Restore Recipe' }).click();
+  await expect(page).toHaveURL(/notice=restored/);
+
+  await page.goto(base + '/admin/users');
+  await expect(page.getByText('Foreign user')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Add New User' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Full name').fill('Sam Test');
+  await dialog.getByLabel('Email', { exact: true }).fill('sam@example.test');
+  await dialog.getByLabel('Initial password').fill(password);
+  await dialog.getByRole('button', { name: 'Save user' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Account saved');
+  await dialog.getByRole('button', { name: 'Close user dialog' }).click();
+  let sam = page.getByRole('row', { name: /Sam Test/ });
+  await sam.getByRole('button', { name: 'Edit', exact: true }).click();
+  await dialog.getByLabel('Full name').fill('Sam Updated');
+  await dialog.getByRole('button', { name: 'Save user' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Account saved');
+  await dialog.getByRole('button', { name: 'Close user dialog' }).click();
+  sam = page.getByRole('row', { name: /Sam Updated/ });
+  await sam.getByRole('button', { name: 'Deactivate' }).click();
+  await dialog.getByRole('button', { name: 'Confirm account status' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Account status updated');
+  await dialog.getByRole('button', { name: 'Close user dialog' }).click();
+  await sam.getByRole('button', { name: 'Activate', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Confirm account status' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Account status updated');
+  await dialog.getByRole('button', { name: 'Close user dialog' }).click();
+  await sam.getByRole('button', { name: 'Reset password for Sam Updated' }).click();
+  await dialog.getByRole('button', { name: 'Create secure reset link' }).click();
+  const reset = await dialog.getByLabel('Single-use reset link', { exact: true }).inputValue();
+  const replacement = randomBytes(24).toString('hex');
+  const resetContext = await browser.newContext({ reducedMotion: 'reduce' });
+  const resetPage = await resetContext.newPage();
+  await resetPage.goto(reset);
+  await resetPage.getByLabel('New password', { exact: true }).fill(replacement);
+  await resetPage.getByLabel('Confirm password').fill(replacement);
+  await resetPage.getByRole('button', { name: 'Set new password' }).click();
+  await expect(resetPage.getByRole('status')).toContainText('Password updated.');
+  await signIn(resetPage, 'sam@example.test', replacement);
+  await resetContext.close();
+
+  await page.goto(base + '/admin/access');
+  const roleSelect = page.getByLabel('Staff role');
+  await roleSelect.selectOption('VIEWER');
+  await page.getByRole('group', { name: 'Recipes', exact: true }).getByLabel('Create', { exact: true }).check();
+  await page.getByRole('button', { name: 'Save role defaults' }).click();
+  await expect(page.getByRole('status')).toContainText('Role defaults updated');
+  await expect(roleSelect).toHaveValue('VIEWER');
+  assert.deepEqual((await prisma.accessRolePolicy.findUniqueOrThrow({ where: { restaurantId_role: { restaurantId: 'restaurant', role: 'VIEWER' } } })).permissions, ['recipes.view', 'recipes.create']);
+  await page.getByRole('group', { name: 'Recipes', exact: true }).getByLabel('Create', { exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Save role defaults' }).click();
+  await expect.poll(async () => (await prisma.accessRolePolicy.findUniqueOrThrow({ where: { restaurantId_role: { restaurantId: 'restaurant', role: 'VIEWER' } } })).permissions).toEqual(['recipes.view']);
+  await screen(page, 'desktop-access');
+
+  const viewer = await browser.newContext({ reducedMotion: 'reduce' });
+  const staff = await viewer.newPage();
+  await signIn(staff, 'viewer@example.test');
+  for (const path of ['/admin/users', '/admin/access', '/recipes/edit']) {
+    await staff.goto(base + path);
+    await expect(staff).toHaveURL(base + '/access-denied');
+  }
+  assert.equal((await viewer.request.get(base + '/recipes/hidden/image', { maxRedirects: 0 })).status(), 404);
+  for (const path of ['/api/kitchen/events', '/api/kitchen/push', '/api/kitchen/notifications', '/api/zonal/agent/sales', '/api/recipes/weekly-specials']) {
+    assert.equal((await viewer.request.get(base + path)).status(), 404);
+    assert.equal((await viewer.request.post(base + path)).status(), 404);
+  }
+  for (const path of ['/dashboard', '/orders', '/reports/export', '/admin/integrations/zonal', '/notifications/open/legacy']) {
+    const old = await viewer.request.get(base + path, { maxRedirects: 0 });
+    assert.equal(old.status(), 307);
+    assert.equal(old.headers().location, '/recipes');
+  }
+  const manifest = await (await viewer.request.get(base + '/manifest.webmanifest')).json();
+  assert.equal(manifest.start_url, '/recipes');
+  assert.equal(manifest.display, 'standalone');
+  for (const icon of manifest.icons) assert.equal((await viewer.request.get(base + icon.src)).status(), 200);
+  const protectedPage = await viewer.request.get(base + manifest.start_url);
+  assert.equal(protectedPage.status(), 200);
+  assert.match(protectedPage.headers()['cache-control'], /private.*no-store|no-store.*private/);
+
+  await staff.goto(base + '/settings');
+  await expect(staff.getByText('Cocotte app', { exact: true })).toBeVisible();
+  await expect(staff.getByText('iPhone or iPad')).toBeVisible();
+  assert.deepEqual(await staff.evaluate(() => caches.keys()), []);
+  await staff.getByLabel('Account menu').click();
+  await staff.getByRole('button', { name: 'Sign out', exact: true }).last().click();
+  await expect(staff).toHaveURL(base + '/login');
+  await staff.goto(base + manifest.start_url);
+  await expect(staff).toHaveURL(base + '/login');
+  const standalone = await browser.newContext({ ...devices['iPhone 15'], reducedMotion: 'reduce' });
+  await standalone.addInitScript(() => {
+    Object.defineProperty(navigator, 'standalone', { value: true });
+  });
+  const installedPage = await standalone.newPage();
+  await signIn(installedPage, 'viewer@example.test');
+  await installedPage.goto(base + manifest.start_url);
+  await expect(installedPage.getByRole('link', { name: 'Classic Champagne Vinaigrette' })).toBeVisible();
+  await installedPage.goto(base + '/settings');
+  await expect(installedPage.getByText('Cocotte is installed on this device.')).toBeVisible();
+  await standalone.close();
+
+  await exec('pg_dump', ['--format=custom', '--file', join(root, 'before-cleanup.dump'), url]);
+  await pool.query(await readFile('docs/recipe-only-cleanup.pending.sql', 'utf8'));
+  await page.goto(base + '/recipes/dressing');
+  await expect(page.getByText('Classic Champagne Vinaigrette', { exact: true })).toBeVisible();
+  const storedPhoto = await prisma.recipe.findFirstOrThrow({ where: { name: 'Desktop upload' } });
+  assert.deepEqual(storedPhoto.imageBytes, new Uint8Array(photo));
+  const afterCleanup = await browser.newContext({ reducedMotion: 'reduce' });
+  await signIn(await afterCleanup.newPage(), 'sam@example.test', replacement);
+  await afterCleanup.close();
+  assert.deepEqual(errors, []);
+  console.log('PASS: recipe lifecycle, desktop and emulated mobile photo uploads, account lifecycle and reset, role settings, isolation, manifest and simulated standalone launch, cache headers, retired routes, logout and native PostgreSQL cleanup rehearsal.');
+  console.log('Screenshots: ' + review);
+} finally {
+  await safari?.close();
+  await browser?.close();
+  app?.kill('SIGTERM');
+  await prisma.$disconnect();
+  await pool.end();
+  if (started) await exec('pg_ctl', ['-D', cluster, '-m', 'fast', '-w', 'stop']);
+  await rm(root, { recursive: true, force: true });
+}

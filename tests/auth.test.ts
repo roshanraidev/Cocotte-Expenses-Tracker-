@@ -40,12 +40,9 @@ describe('server-side sessions and authorization', () => {
   });
 });
 
-it('enforces the current per-user permissions and configurable defaults on every request',async()=>{
- mocks.find.mockResolvedValue({user:{...user,accessRole:'VIEWER',permissionOverrides:{'reports.export':false}},expiresAt:new Date(Date.now()+60000)});
- await expect(requirePermission('users.view')).rejects.toThrow('redirect:/access-denied');
- expect((await currentUser())?.permissions).not.toContain('reports.export');
- mocks.policy.mockResolvedValue({permissions:['reports.view','reports.export']});
- expect((await currentUser())?.permissions).not.toContain('reports.export');
- mocks.find.mockResolvedValue({user:{...user,accessRole:'VIEWER',permissionOverrides:{}},expiresAt:new Date(Date.now()+60000)});
- expect((await currentUser())?.permissions).toContain('reports.export');
+it('honours retained policies and overrides alongside retired grants', async () => {
+  mocks.find.mockResolvedValue({user:{...user,accessRole:'MANAGER',permissionOverrides:{'reports.export':true,'recipes.edit':false}},expiresAt:new Date(Date.now()+60000)});
+  mocks.policy.mockResolvedValue({permissions:['reports.view','recipes.view','recipes.edit']});
+  expect((await currentUser())?.permissions).toEqual(['recipes.view']);
+  await expect(requirePermission('recipes.edit')).rejects.toThrow('redirect:/access-denied');
 });

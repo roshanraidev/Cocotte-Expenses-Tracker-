@@ -1,11 +1,12 @@
 import 'server-only';
 import {Prisma,type PrismaClient} from '@/generated/prisma/client';
 import {can} from '@/lib/permissions';
-import type {SalesActor} from '@/lib/sales-service';
+import type { PermissionActor } from './permissions';
+type LibraryActor = PermissionActor & { id: string; restaurantId: string };
 import {libraryFiltersSchema} from './recipe-library-preferences';
 import {lockRecipeGraph} from './recipe-features';
 export class LibraryPreferenceError extends Error{}
-export async function readLibraryPreferences(prisma:PrismaClient,actor:SalesActor){
+export async function readLibraryPreferences(prisma:PrismaClient,actor:LibraryActor){
  allowed(actor);
  try{
  const [restaurant,user]=await Promise.all([
@@ -18,8 +19,8 @@ export async function readLibraryPreferences(prisma:PrismaClient,actor:SalesActo
   throw error;
  }
 }
-function allowed(actor:SalesActor){if(!can(actor,'recipes.view'))throw new LibraryPreferenceError('Recipe access is required.');}
-export async function writeLibraryFilters(prisma:PrismaClient,actor:SalesActor,input:unknown,revision:number){
+function allowed(actor:LibraryActor){if(!can(actor,'recipes.view'))throw new LibraryPreferenceError('Recipe access is required.');}
+export async function writeLibraryFilters(prisma:PrismaClient,actor:LibraryActor,input:unknown,revision:number){
  allowed(actor);const filters=libraryFiltersSchema.parse(input);
  return prisma.$transaction(async tx=>{
   await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${`recipe-library:user:${actor.id}`},0))`;
@@ -33,7 +34,7 @@ export async function writeLibraryFilters(prisma:PrismaClient,actor:SalesActor,i
   return revision+1;
  });
 }
-export async function writeLibraryOrder(prisma:PrismaClient,actor:SalesActor,scope:'personal'|'restaurant',ids:string[]|null,revision:number){
+export async function writeLibraryOrder(prisma:PrismaClient,actor:LibraryActor,scope:'personal'|'restaurant',ids:string[]|null,revision:number){
  allowed(actor);if(scope==='restaurant'&&actor.role!=='SUPER_USER')throw new LibraryPreferenceError('Only a Super User can change the restaurant default order.');
  if(scope==='restaurant'&&ids===null)throw new LibraryPreferenceError('Save a complete restaurant order.');
  if(!Number.isSafeInteger(revision)||revision<0||ids&&new Set(ids).size!==ids.length)throw new LibraryPreferenceError('Invalid recipe order.');

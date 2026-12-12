@@ -245,68 +245,6 @@ it('requires confirmation before submitting recipe and category deletion', async
   } finally { vi.unstubAllGlobals(); }
 });
 
-it('supports many simultaneous published specials, drafts, unpublishing and feature enable/disable without copying recipes', async () => {
-  const { saveWeeklySpecial, removeWeeklySpecial, setWeeklySpecialsEnabled } = await import('@/app/(protected)/recipes/special-actions');
-  const { weeklySpecials } = await import('@/lib/recipe-features');
-  const { default: WeeklySpecials } = await import('@/app/(protected)/recipes/weekly-specials');
-  const ids = await Promise.all([save(form('Special chicken', 'Chicken | 1 | Each')), save(form('Special fish', 'Fish | 1 | Each'))]);
-  const draftId = await save(form('Draft dish', ''));
-  const create = (recipeId: string, status = 'PUBLISHED') => { const data = new FormData(); data.set('recipeId', recipeId); data.set('status', status); return data; };
-  for (let i = 0; i < 15; i++) await saveWeeklySpecial(create(ids[i % 2]));
-  await saveWeeklySpecial(create(draftId, 'DRAFT'));
-  expect((await weeklySpecials('restaurant')).specials).toHaveLength(15); // Publishing activates the feature atomically.
-  const enabled = new FormData(); enabled.set('enabled', 'on');
-  await setWeeklySpecialsEnabled(enabled);
-  expect((await weeklySpecials('restaurant')).specials).toHaveLength(15);
-  const {publishedSpecialCards}=await import('@/lib/weekly-specials-service');const {db}=await import('@/lib/db');
-  const snapshot=await publishedSpecialCards(db(),'restaurant');expect(snapshot).toHaveLength(15);
-  expect(snapshot.some(s=>s.name==='Draft dish')).toBe(false);
-  expect(await WeeklySpecials({restaurantId:'restaurant',admin:false})).toBeNull();
-  const management = renderToStaticMarkup(await WeeklySpecials({ restaurantId: 'restaurant', admin: true }));
-  expect(management).toContain('Save Draft'); expect(management).toContain('Unpublish');
-  expect(management).toContain('Draft dish');
-  const special = (await weeklySpecials('restaurant', true)).specials[0];
-  const unpublish = create(special.recipeId, 'DRAFT'); unpublish.set('id', special.id);
-  await saveWeeklySpecial(unpublish);
-  expect((await weeklySpecials('restaurant')).specials).toHaveLength(14);
-  await removeWeeklySpecial(unpublish);
-  expect((await weeklySpecials('restaurant', true)).specials.some(s => s.id === special.id)).toBe(false);
-  expect(await recipe('restaurant', special.recipeId, true)).not.toBeNull();
-  await setWeeklySpecialsEnabled(new FormData());
-  expect(await WeeklySpecials({ restaurantId: 'restaurant', admin: false })).toBeNull();
-  expect((await weeklySpecials('restaurant', true)).specials).toHaveLength(15);
-  const { default: RecipesPage } = await import('@/app/(protected)/recipes/page');
-  mocks.session.mockResolvedValue({ user: { restaurantId: 'restaurant', role: 'CHEF', active: true }, expiresAt: new Date(Date.now() + 60000) });
-  expect(renderToStaticMarkup(await RecipesPage({searchParams:Promise.resolve({})}))).toContain('Special chicken');
-  expect((await pg.query('SELECT id FROM "Recipe" WHERE name IN (\'Special chicken\',\'Special fish\',\'Draft dish\')')).rows).toHaveLength(3);
-});
-
-it('uses inclusive calendar dates, supports open-ended specials, rejects invalid dates and handles London midnight/DST', async () => {
-  const { saveWeeklySpecial, setWeeklySpecialsEnabled, specialFormAction } = await import('@/app/(protected)/recipes/special-actions');
-  const { weeklySpecials } = await import('@/lib/recipe-features');
-  const { londonToday } = await import('@/lib/dates');
-  const id = await save(form('Scheduled special', ''));
-  const data = new FormData(); data.set('recipeId', id); data.set('status', 'PUBLISHED');
-  data.set('startDate', '2026-10-05'); data.set('endDate', '2026-10-11');
-  const enable = new FormData(); enable.set('enabled', 'on'); await setWeeklySpecialsEnabled(enable);
-  await saveWeeklySpecial(data);
-  const included = async (day: string) => (await weeklySpecials('restaurant', false, day)).specials.some(s => s.recipeId === id);
-  expect(await included('2026-10-04')).toBe(false);
-  expect(await included('2026-10-05')).toBe(true);
-  expect(await included('2026-10-11')).toBe(true);
-  expect(await included('2026-10-12')).toBe(false);
-  data.set('endDate', '2026-10-04');
-  expect((await specialFormAction({error:''}, data)).error).toContain('End date');
-  data.set('startDate', '2026-02-30'); data.delete('endDate');
-  await expect(saveWeeklySpecial(data)).rejects.toThrow('valid start and end dates');
-  data.delete('startDate'); data.set('endDate', '2026-10-11'); await saveWeeklySpecial(data);
-  expect(await included('2026-09-01')).toBe(true);
-  data.delete('endDate'); data.set('startDate', '2026-10-12'); await saveWeeklySpecial(data);
-  expect(await included('2026-12-01')).toBe(true);
-  expect(londonToday(new Date('2026-10-24T23:30:00Z'))).toBe('2026-10-25');
-  expect(londonToday(new Date('2026-10-25T23:30:00Z'))).toBe('2026-10-25');
-});
-
 it('links, reorders and removes reusable recipes and shows nested methods and component-specific allergens', async () => {
   const { componentLinks, recipeComponents } = await import('@/lib/recipe-features');
   const root = await save(form('Component dish', 'Chicken | 1 | Each'));
@@ -352,68 +290,44 @@ it('rejects self links, duplicate links, direct and indirect loops and rolls bac
 });
 
 it('enforces restaurant ownership in actions, database foreign keys and nested read access', async () => {
-  const { saveWeeklySpecial, removeWeeklySpecial, setWeeklySpecialsEnabled } = await import('@/app/(protected)/recipes/special-actions');
-  const { weeklySpecials, recipeComponents } = await import('@/lib/recipe-features');
+  const { recipeComponents } = await import('@/lib/recipe-features');
   const root = await save(form('Owned parent', ''));
   await pg.exec(`INSERT INTO "Recipe"(id,"restaurantId","typeId",name,"updatedAt") VALUES('foreign-recipe','other','other-type','Foreign secret',now())`);
   const links = form('Owned parent', '', root); links.set('componentsIncluded', 'true'); links.append('componentIds', 'foreign-recipe');
   await expect(saveRecipe(links)).rejects.toThrow('your restaurant');
-  const special = new FormData(); special.set('recipeId', 'foreign-recipe'); special.set('status', 'PUBLISHED');
-  await expect(saveWeeklySpecial(special)).rejects.toThrow('your restaurant');
   await expect(pg.exec(`INSERT INTO "RecipeComponent"("restaurantId","recipeId","componentId") VALUES('restaurant','${root}','foreign-recipe')`)).rejects.toThrow('foreign key');
-  await expect(pg.exec(`INSERT INTO "WeeklySpecial"(id,"restaurantId","recipeId","updatedAt") VALUES('bad-special','restaurant','foreign-recipe',now())`)).rejects.toThrow('foreign key');
-  special.set('recipeId', root); await saveWeeklySpecial(special);
-  const owned = (await weeklySpecials('restaurant', true)).specials.find(s=>s.recipeId===root)!;
-  special.set('id', owned.id);
-  mocks.session.mockResolvedValue({user:{restaurantId:'other',role:'SUPER_USER',active:true},expiresAt:new Date(Date.now()+60000)});
-  special.set('recipeId', 'foreign-recipe');
-  await expect(saveWeeklySpecial(special)).rejects.toThrow('unavailable');
-  await removeWeeklySpecial(special);
-  expect((await weeklySpecials('restaurant', true)).specials.some(s=>s.id===owned.id)).toBe(true);
   expect(await recipeComponents('other', root, true)).toEqual([]);
-  const disable = new FormData(); await setWeeklySpecialsEnabled(disable);
-  expect((await weeklySpecials('restaurant', true)).enabled).toBe(true);
 });
 
 it('keeps staff view-only and excludes hidden components and their descendants, including hidden categories', async () => {
-  const { saveWeeklySpecial, removeWeeklySpecial, setWeeklySpecialsEnabled, specialFormAction } = await import('@/app/(protected)/recipes/special-actions');
-  const { recipeComponents, weeklySpecials } = await import('@/lib/recipe-features');
+  const { recipeComponents } = await import('@/lib/recipe-features');
   const root = await save(form('Staff main dish', ''));
   const hiddenData = form('Secret sauce', 'Hidden ingredient | 1 | Each'); hiddenData.delete('visible'); hiddenData.set('allergens', 'Hidden allergen');
   const hidden = await save(hiddenData), nested = await save(form('Secret branch stock', '')), visible = await save(form('Visible component', ''));
   const link = (id: string, name: string, ids: string[], isVisible = true) => { const data = form(name, '', id); if(!isVisible)data.delete('visible'); data.set('componentsIncluded','true');ids.forEach(value=>data.append('componentIds',value));return data; };
   await save(link(hidden,'Secret sauce',[nested],false)); await save(link(root,'Staff main dish',[hidden,visible]));
-  const special = new FormData(); special.set('recipeId',hidden);special.set('status','PUBLISHED');
-  await expect(saveWeeklySpecial(special)).rejects.toThrow('visible before publishing');
-  special.set('status','DRAFT');await saveWeeklySpecial(special);
-  expect((await weeklySpecials('restaurant',false)).specials.some(s=>s.recipeId===hidden)).toBe(false);
   expect((await recipeComponents('restaurant',root,true)).map(n=>n.recipe.id)).toEqual([hidden,visible]);
   mocks.session.mockResolvedValue({user:{restaurantId:'restaurant',role:'CHEF',active:true},expiresAt:new Date(Date.now()+60000)});
-  for(const action of [saveRecipe,saveWeeklySpecial,removeWeeklySpecial,setWeeklySpecialsEnabled])await expect(action(special)).rejects.toThrow('redirect:/access-denied');
-  await expect(specialFormAction({error:''},special)).rejects.toThrow('redirect:/access-denied');
+  await expect(saveRecipe(form('Forbidden', ''))).rejects.toThrow('redirect:/access-denied');
   await expect(RecipeEditor({searchParams:Promise.resolve({id:root})})).rejects.toThrow('redirect:/access-denied');
   const detail = renderToStaticMarkup(await RecipePage({params:Promise.resolve({id:root})}));
   expect(detail).toContain('Visible component');
   for(const secret of ['Secret sauce','Hidden ingredient','Hidden allergen','Secret branch stock'])expect(detail).not.toContain(secret);
   await pg.exec(`UPDATE "RecipeType" SET visible=false WHERE id='type'`);
   expect(await recipeComponents('restaurant',root)).toEqual([]);
-  expect((await weeklySpecials('restaurant')).specials).toHaveLength(0);
   await pg.exec(`UPDATE "RecipeType" SET visible=true WHERE id='type'`);
 });
 
-it('preserves special and component references when a referenced recipe is archived and blocks category deletion',async()=>{
+it('preserves component references when a recipe is archived and blocks category deletion',async()=>{
  const {deleteRecipe,deleteRecipeType}=await import('@/app/(protected)/recipes/actions');
- const {saveWeeklySpecial}=await import('@/app/(protected)/recipes/special-actions');
- const {recipeComponents,weeklySpecials,componentLinks}=await import('@/lib/recipe-features');
+ const {recipeComponents,componentLinks}=await import('@/lib/recipe-features');
  const root=await save(form('Archive parent','Keep parent | 1 | Each'));
  const component=await save(form('Archive sauce','')),child=await save(form('Archive stock',''));
  const link=(id:string,name:string,ids:string[])=>{const data=form(name,'',id);data.set('componentsIncluded','true');ids.forEach(v=>data.append('componentIds',v));return data;};
  await save(link(root,'Archive parent',[component]));await save(link(component,'Archive sauce',[child]));
- const special=new FormData();special.set('recipeId',component);special.set('status','PUBLISHED');await saveWeeklySpecial(special);
  const before=await componentLinks('restaurant'),removal=new FormData();removal.set('id',component);
  await expect(deleteRecipe(removal)).rejects.toThrow('redirect:/recipes?notice=archived');
  expect((await recipeComponents('restaurant',root,true))[0].recipe.id).toBe(component);
- expect((await weeklySpecials('restaurant',true)).specials.find(s=>s.recipeId===component)?.recipeVisible).toBe(false);
  expect(await componentLinks('restaurant')).toEqual(before);
  await save(link(root,'Archive parent',[component]));expect(await componentLinks('restaurant')).toEqual(before);
  expect(await recipe('restaurant',root,true)).not.toBeNull();expect(await recipe('restaurant',child,true)).not.toBeNull();
@@ -472,17 +386,16 @@ it('serializes repeated archive requests and preserves a single archive audit ev
 });
 it('rejects foreign-restaurant and Chef archive/restore requests without changing records',async()=>{
  const {setRecipeArchived}=await import('@/lib/recipe-archive');const {db}=await import('@/lib/db');const id=await save(form('Permission archive',''));
- await expect(setRecipeArchived(db(),{id:'chef',restaurantId:'restaurant',role:'CHEF'},id,true)).rejects.toThrow('Only Super Users');
+ await expect(setRecipeArchived(db(),{id:'chef',restaurantId:'restaurant',role:'CHEF'},id,true)).rejects.toThrow('do not have permission');
  for(const archived of [true,false])await expect(setRecipeArchived(db(),{id:'admin',restaurantId:'other',role:'SUPER_USER'},id,archived)).rejects.toThrow('unavailable');
  expect((await recipe('restaurant',id,true))?.archivedAt).toBeNull();
 });
-it('blocks archived recipes from new component links and weekly specials while retaining existing links',async()=>{
- const {deleteRecipe}=await import('@/app/(protected)/recipes/actions');const {saveWeeklySpecial}=await import('@/app/(protected)/recipes/special-actions');
+it('blocks archived recipes from new component links while retaining existing links',async()=>{
+ const {deleteRecipe}=await import('@/app/(protected)/recipes/actions');
  const parent=await save(form('New selection parent','')),component=await save(form('Archived selection',''));
  const f=new FormData();f.set('id',component);await expect(deleteRecipe(f)).rejects.toThrow('redirect:/recipes?notice=archived');
  const data=form('New selection parent','',parent);data.set('componentsIncluded','true');data.append('componentIds',component);
  await expect(saveRecipe(data)).rejects.toThrow('active component recipes');
- const special=new FormData();special.set('recipeId',component);special.set('status','PUBLISHED');await expect(saveWeeklySpecial(special)).rejects.toThrow('Restore this archived recipe');
  await expect(saveRecipe(form('Archived selection','Changed',component))).rejects.toThrow('Restore it before editing');
 });
 it('supports archive search/category/sorting and keeps archived management restricted to Super Users',async()=>{
@@ -494,32 +407,10 @@ it('supports archive search/category/sorting and keeps archived management restr
  const chef=renderToStaticMarkup(await RecipesPage({searchParams:Promise.resolve({tab:'archived',q:'Archived entry'})}));expect(chef).not.toContain('Restore Recipe');expect(chef).not.toContain('AA Archived entry');
 });
 
-it('filters sidebar snapshots in SQL and updates publish/unpublish/remove without copying recipes',async()=>{
- const {publishedSpecialCards}=await import('@/lib/weekly-specials-service'),{db}=await import('@/lib/db');
- const {saveWeeklySpecial,removeWeeklySpecial}=await import('@/app/(protected)/recipes/special-actions');
- const id=await save(form('Sidebar snapshot fixture','Original | 25 | g')),data=new FormData();data.set('recipeId',id);data.set('status','PUBLISHED');data.set('startDate','2026-11-01');data.set('endDate','2026-11-30');await saveWeeklySpecial(data);
- const current=(await publishedSpecialCards(db(),'restaurant','2026-11-22')).find(item=>item.recipeId===id)!;expect(current.name).toBe('Sidebar snapshot fixture');expect(Object.keys(current).sort()).toEqual(['category','hasImage','id','imageVersion','name','recipeId']);
- expect((await publishedSpecialCards(db(),'other','2026-11-22')).some(item=>item.recipeId===id)).toBe(false);
- for(const day of ['2026-10-31','2026-12-01'])expect((await publishedSpecialCards(db(),'restaurant',day)).some(item=>item.recipeId===id)).toBe(false);
- await pg.query('UPDATE "Recipe" SET visible=false WHERE id=$1',[id]);expect((await publishedSpecialCards(db(),'restaurant','2026-11-22')).some(item=>item.recipeId===id)).toBe(false);await pg.query('UPDATE "Recipe" SET visible=true WHERE id=$1',[id]);
- data.set('id',current.id);data.set('status','DRAFT');await saveWeeklySpecial(data);expect((await publishedSpecialCards(db(),'restaurant','2026-11-22')).some(item=>item.id===current.id)).toBe(false);
- data.set('status','PUBLISHED');await saveWeeklySpecial(data);await removeWeeklySpecial(data);expect((await publishedSpecialCards(db(),'restaurant','2026-11-22')).some(item=>item.id===current.id)).toBe(false);expect(await recipe('restaurant',id,true)).not.toBeNull();
-});
-it('keeps delegated recipe and specials management available to managers',async()=>{
- const {saveWeeklySpecial,removeWeeklySpecial,setWeeklySpecialsEnabled}=await import('@/app/(protected)/recipes/special-actions');
- const {weeklySpecials}=await import('@/lib/recipe-features');
+it('keeps delegated recipe management available to managers',async()=>{
  mocks.session.mockResolvedValue({user:{id:'manager',restaurantId:'restaurant',role:'CHEF',active:true,accessRole:'MANAGER'},expiresAt:new Date(Date.now()+60000)});
  const id=await save(form('Manager recipe','Ingredient | 1 | g'));
  const details=renderToStaticMarkup(await RecipePage({params:Promise.resolve({id})}));
  expect(details).toContain('EDIT RECIPE');
  expect(details).toContain('Manager recipe');
- const special=new FormData();special.set('recipeId',id);special.set('status','PUBLISHED');
- await saveWeeklySpecial(special);
- const published=(await weeklySpecials('restaurant')).specials.find(item=>item.recipeId===id);
- expect(published).toBeDefined();
- special.set('id',published!.id);
- await removeWeeklySpecial(special);
- expect((await weeklySpecials('restaurant')).specials.some(item=>item.recipeId===id)).toBe(false);
- await setWeeklySpecialsEnabled(new FormData());
- expect((await weeklySpecials('restaurant')).enabled).toBe(false);
 });

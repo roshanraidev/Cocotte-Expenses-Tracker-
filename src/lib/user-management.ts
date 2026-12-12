@@ -6,7 +6,7 @@ import {hashPassword} from './password';
 import {hashToken} from './tokens';
 import {emailSchema,passwordSchema} from './validation';
 import {resolveAccess,assertPermission,AccessError,type AccessUser} from './access';
-import {ROLE_LABELS,ALL_PERMISSIONS,DEFAULT_PERMISSIONS,effectivePermissions,parseOverrides,can,type AccessRole,type Permission} from './permissions';
+import {ROLE_LABELS,ALL_PERMISSIONS,DEFAULT_PERMISSIONS,effectivePermissions,parseOverrides,storedOverrides,storedPermissions,can,type AccessRole,type Permission} from './permissions';
 const role=z.enum(Object.keys(ROLE_LABELS) as [AccessRole,...AccessRole[]]);
 const details=z.object({id:z.string().max(100).optional(),name:z.string().trim().min(1).max(100),email:emailSchema,accessRole:role,overrides:z.unknown(),version:z.string().optional()});
 async function lockActor(tx:Prisma.TransactionClient,actor:{id:string;restaurantId:string},permission:Permission|Permission[]){
@@ -31,13 +31,13 @@ export async function saveManagedUser(prisma:PrismaClient,actor:{id:string;resta
   if(input.id&&!target)throw new AccessError('This account is unavailable.');
   if(target)await assertManageable(tx,manager,target);
   if(target&&target.updatedAt.toISOString()!==input.version)throw new AccessError('This account changed. Reload before saving.');
-  const accessChanged=!target||(target.accessRole??(target.role==='SUPER_USER'?'SUPER_USER':'HEAD_CHEF'))!==input.accessRole||JSON.stringify(target.permissionOverrides??{})!==JSON.stringify(overrides);
+  const accessChanged=!target||(target.accessRole??(target.role==='SUPER_USER'?'SUPER_USER':'HEAD_CHEF'))!==input.accessRole||ALL_PERMISSIONS.some(p => storedOverrides(target.permissionOverrides)[p] !== overrides[p]);
   if(accessChanged&&(target||Object.keys(overrides).length))assertPermission(manager,'users.permissions');
   if(target?.id===actor.id&&accessChanged)throw new AccessError('Use another authorised Super User to change your own role or permissions.');
   if(manager.role!=='SUPER_USER'){
    if(target?.role==='SUPER_USER'||input.accessRole==='SUPER_USER')throw new AccessError('Only a Super User can manage Super User accounts.');
    const policy=await tx.accessRolePolicy.findUnique({where:{restaurantId_role:{restaurantId:actor.restaurantId,role:input.accessRole}}});
-   const requested=effectivePermissions(input.accessRole,overrides,policy?policy.permissions as Permission[]:DEFAULT_PERMISSIONS[input.accessRole]);
+   const requested=effectivePermissions(input.accessRole,overrides,policy?storedPermissions(policy.permissions):DEFAULT_PERMISSIONS[input.accessRole]);
    if(requested.some(p=>!can(manager,p)))throw new AccessError('You cannot grant permissions beyond your own access.');
   }
   if(input.accessRole==='SUPER_USER'&&Object.keys(overrides).length)throw new AccessError('Super Users retain the complete permission set.');

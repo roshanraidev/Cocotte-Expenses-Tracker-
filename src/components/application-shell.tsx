@@ -1,25 +1,22 @@
 'use client';
 import Link from 'next/link';
-import {KitchenRealtime} from './kitchen/realtime';
-import {NotificationBell} from './kitchen/bell';
-import './kitchen/kitchen.css';
+import { InstallApp } from './install-app';
 import {usePathname} from 'next/navigation';
 import {useEffect,useRef,useState,useSyncExternalStore,type ReactNode} from 'react';
 import {ChefHat,PanelLeftClose,PanelLeftOpen,UserRound,X} from 'lucide-react';
 import {Navigation,navigationIcons} from './navigation';
-import {WorkspaceSwitcher} from './workspace-switcher';
-import {mobileDestinations,navigationActive,navigationItems,type AccessibleWorkspace} from '@/lib/navigation';
+import {navigationActive,navigationItems} from '@/lib/navigation';
 import type {Permission} from '@/lib/permissions';
 const preference='cocotte.sidebar.collapsed';
 function snapshot(){try{return localStorage.getItem(preference)==='true';}catch{return false;}}
 function subscribe(callback:()=>void){window.addEventListener('storage',callback);window.addEventListener('cocotte-sidebar',callback);return()=>{window.removeEventListener('storage',callback);window.removeEventListener('cocotte-sidebar',callback);};}
-export function ApplicationShell({children,brand,account,admin,permissions,workspaces}:{children:ReactNode;brand:ReactNode;account:ReactNode;admin:boolean;permissions:Permission[];workspaces:AccessibleWorkspace[]}){
+export function ApplicationShell({children,brand,account,admin,permissions}:{children:ReactNode;brand:ReactNode;account:ReactNode;admin:boolean;permissions:Permission[]}){
  const path=usePathname(),collapsed=useSyncExternalStore(subscribe,snapshot,()=>false),sheet=useRef<HTMLDialogElement>(null),more=useRef<HTMLButtonElement>(null),content=useRef<HTMLDivElement>(null),shell=useRef<HTMLDivElement>(null),accountMenu=useRef<HTMLDetailsElement>(null);
- const [pageContext,setPageContext]=useState({title:'',detail:''});
- const links=navigationItems({role:admin?'SUPER_USER':'CHEF',permissions},path),shortcuts=mobileDestinations(links);
+ const [pageTitle,setPageTitle]=useState('');
+ const actor={role:admin?'SUPER_USER' as const:'CHEF' as const,permissions};
+ const links=navigationItems(actor),shortcuts=links.filter(link=>link.icon==='recipes');
  const moreActive=!shortcuts.some(l=>navigationActive(l.href,path));
  const current=links.find(l=>navigationActive(l.href,path));
- const workspace=workspaces.find(w=>w.id===(path.startsWith('/packaging')?'packaging':'food'));
  useEffect(()=>{
   const container=content.current;if(!container)return;
   let heading:HTMLElement|null=null;
@@ -27,8 +24,7 @@ export function ApplicationShell({children,brand,account,admin,permissions,works
    const next=Array.from(container!.querySelectorAll<HTMLElement>('h1')).find(element=>element.getClientRects().length>0)??null;
    const recipeDetail=!!next?.closest('.recipe-identity');
    if(heading!==next){heading?.removeAttribute('data-shell-heading');heading=next;if(!recipeDetail)heading?.setAttribute('data-shell-heading','');}
-   const title=recipeDetail?'Recipe details':next?.textContent?.trim()??'',detail=Array.from(container!.querySelectorAll('.week-toolbar p')).find(element=>element.getClientRects().length>0)?.textContent?.trim()??'';
-   setPageContext(previous=>previous.title===title&&previous.detail===detail?previous:{title,detail});
+   setPageTitle(recipeDetail?'Recipe details':next?.textContent?.trim()??'');
   }
   update();const observer=new MutationObserver(update);observer.observe(container,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','style']});
   container.scrollTo({top:0,behavior:'instant'});
@@ -63,13 +59,13 @@ export function ApplicationShell({children,brand,account,admin,permissions,works
  },[]);
  useEffect(()=>{const query=matchMedia('(min-width:768px)');const close=()=>{if(query.matches)sheet.current?.close();};query.addEventListener('change',close);return()=>query.removeEventListener('change',close);},[]);
  function toggle(){try{localStorage.setItem(preference,String(!collapsed));window.dispatchEvent(new Event('cocotte-sidebar'));}catch{/* Storage may be unavailable in private browsing. */}}
- const nav=<Navigation admin={admin} permissions={permissions}/>;
- return <KitchenRealtime enabled={permissions.includes('recipes.view')}><div ref={shell} className={`app-shell adaptive-shell ${collapsed?'is-collapsed':''}`}>
+ const nav=<Navigation actor={actor}/>;
+ return <div ref={shell} className={`app-shell adaptive-shell ${collapsed?'is-collapsed':''}`}>
   <a href="#main-content" className="shell-skip">Skip to content</a>
   <header className="application-header" aria-label="Application header">
-   <Link className="mobile-identity" href={shortcuts.find(l=>l.label==='Home')?.href??links[0]?.href??'/access-denied'} aria-label="Cocotte home"><span className="mobile-chef"><ChefHat size={25} strokeWidth={1.5}/></span><span>Cocotte<small>Kitchen intelligence</small></span></Link>
-   <div className="application-page-context"><p title={pageContext.title||current?.label||'Cocotte'}>{pageContext.title||current?.label||'Cocotte'}</p><small>{pageContext.detail||workspace?.label||'Kitchen intelligence'}</small></div>
-   <div className="application-header-actions">{permissions.includes('recipes.view')&&<NotificationBell/>}<WorkspaceSwitcher workspaces={workspaces}/><details ref={accountMenu} className="header-account"><summary aria-label="Account menu"><UserRound size={19}/><span>Account</span></summary><div className="header-account-panel">{account}</div></details></div>
+   <Link className="mobile-identity" href="/recipes" aria-label="Cocotte home"><span className="mobile-chef"><ChefHat size={25} strokeWidth={1.5}/></span><span>Cocotte<small>Recipe Management</small></span></Link>
+   <div className="application-page-context"><p title={pageTitle||current?.label||'Cocotte'}>{pageTitle||current?.label||'Cocotte'}</p></div>
+   <div className="application-header-actions"><details ref={accountMenu} className="header-account"><summary aria-label="Account menu"><UserRound size={19}/><span>Account</span></summary><div className="header-account-panel">{account}<InstallApp/></div></details></div>
   </header>
   <aside className="sidebar desktop-sidebar" aria-label="Application sidebar">
    <div className="shell-brand">{brand}</div>
@@ -83,8 +79,8 @@ export function ApplicationShell({children,brand,account,admin,permissions,works
    <button ref={more} onClick={()=>sheet.current?.showModal()} aria-label="More navigation" aria-haspopup="dialog" aria-controls="mobile-more" className={moreActive?'more-active':''}><ChefHat size={23}/><span>More</span></button>
   </nav>
   <dialog ref={sheet} id="mobile-more" className="navigation-sheet" aria-labelledby="more-heading" onClose={()=>more.current?.focus({preventScroll:true})} onClick={e=>{if(e.target===e.currentTarget)sheet.current?.close();}}>
-   <div className="sheet-heading"><h2 id="more-heading">More from Cocotte</h2><button autoFocus className="shell-toggle" aria-label="Close navigation" onClick={()=>sheet.current?.close()}><X size={22}/></button></div>
-   <div className="sheet-body" onClick={e=>{if((e.target as HTMLElement).closest('a'))sheet.current?.close();}}>{nav}<WorkspaceSwitcher workspaces={workspaces}/>{account}</div>
+   <div className="sheet-heading"><h2 id="more-heading">Menu</h2><button autoFocus className="shell-toggle" aria-label="Close navigation" onClick={()=>sheet.current?.close()}><X size={22}/></button></div>
+   <div className="sheet-body" onClick={e=>{if((e.target as HTMLElement).closest('a'))sheet.current?.close();}}>{nav}{account}<InstallApp/></div>
   </dialog>
- </div></KitchenRealtime>;
+ </div>;
 }

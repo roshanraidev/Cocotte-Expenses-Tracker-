@@ -38,12 +38,8 @@
 .recipe-entry-menu{position:absolute;right:0;top:42px;z-index:10;min-width:140px;background:#fffef8;border:1px solid #dddfd0;box-shadow:0 8px 24px #183a2c12;border-radius:5px;padding:5px}
 .recipe-entry-menu a,.recipe-entry-menu button{display:flex;align-items:center;width:100%;min-height:44px;padding:10px 12px;font-size:12px;text-align:left}
 .recipe-entry-menu button{color:#8e4c3c}
-.recipe-library-specials{margin-top:30px}
-.recipe-library-specials>.mb-5{margin-bottom:0}
 .recipe-library .card{border:1px solid var(--recipe-rule);border-radius:5px;box-shadow:none;background:#fcfcf7;padding:20px}
 .recipe-library .section-title{font-family:Georgia,"Times New Roman",serif;font-weight:400;font-size:21px;letter-spacing:-.3px}
-.recipe-library-specials .section-title{margin-top:16px}
-.recipe-library-specials>section>details{background:transparent;border:0;border-top:1px solid var(--recipe-rule);padding:16px 0}
 .recipe-detail-navigation{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:24px}
 .recipe-detail-navigation>a{display:inline-flex;align-items:center;gap:7px;min-height:44px;font-size:11px;letter-spacing:.025em}
 .recipe-detail-navigation>a:last-child{color:#8c7748}
@@ -112,7 +108,6 @@
  .recipe-library .recipe-entry-metadata{font-size:9px;gap:8px;margin-top:4px}
  .recipe-library .recipe-entry-allergens{font-size:9px;margin-top:3px}
  .recipe-library .recipe-entry-actions>summary{width:44px}
- .recipe-library-specials{margin-top:24px}
  .recipe-detail-navigation{margin-bottom:14px;gap:12px}
  .recipe-detail-navigation>a{font-size:10px}
  .recipe-identity{gap:16px;align-items:flex-start;padding-bottom:22px;margin-bottom:24px}
@@ -136,6 +131,3 @@
  .recipe-library .card{padding:16px}
 }
 @media(prefers-reduced-motion:reduce){.recipe-library *{transition:none!important}}
-
-.recipe-library-index .recipe-specials-link{display:inline-flex;align-items:center;min-height:44px;margin-left:15px;font-weight:400;color:#8c7748;text-decoration:underline;text-underline-offset:3px}
-.recipe-library-index:has(.recipe-specials-link){padding-top:0;padding-bottom:0}

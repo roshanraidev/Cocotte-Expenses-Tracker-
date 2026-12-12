@@ -74,9 +74,9 @@ export function LoginForm(){
      <div className="door-surface">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="door-texture" src="/login/cocotte-entrance-forest.webp" alt="" width={1672} height={941} aria-hidden="true"/>
-      <header className="door-plaque" aria-label="COCOTTE · KITCHEN INTELLIGENCE"><h1>Cocotte</h1><p>Kitchen Intelligence</p></header>
+      <header className="door-plaque" aria-label="COCOTTE · RECIPE MANAGEMENT"><h1>Cocotte</h1><p>Recipe Management</p></header>
       <form ref={form} action={action} className="door-login-form" onInput={()=>{if(!accepted){warningAllowed.current=false;audio.current?.stopWarning();setDirty(true);}}} aria-label="Staff sign in" aria-busy={pending}>
-       <div className="door-form-heading"><p className="door-form-caption">Behind every great kitchen.</p><p className="door-form-support">Smarter decisions start here.</p></div>
+       <div className="door-form-heading"><p className="door-form-caption">Behind every great kitchen.</p><p className="door-form-support">Your professional recipe library.</p></div>
        <fieldset disabled={pending||accepted}>
         <legend className="entrance-sr-only">Sign in with your staff account</legend>
         <label className="door-input"><Mail size={17} aria-hidden="true"/><span className="entrance-sr-only">Email address</span><input id="email" name="email" type="email" value={email} onChange={event=>setEmail(event.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} required maxLength={254} placeholder="Email address" aria-describedby={message?'entrance-feedback':undefined}/></label>
@@ -94,7 +94,7 @@ export function LoginForm(){
   </div>
   <div className="entrance-vignette" aria-hidden="true"/>
   <div className="entrance-mist" aria-hidden="true"/>
-  <footer className="entrance-footer"><span>COCOTTE · KITCHEN INTELLIGENCE</span><span>Need access? Contact your administrator.</span></footer>
+  <footer className="entrance-footer"><span>COCOTTE · RECIPE MANAGEMENT</span><span>Need access? Contact your administrator.</span></footer>
 
  </main>;
 }

@@ -1,7 +1,5 @@
 'use server';
 import type {EntranceResult} from '@/lib/login-entrance';
-import {resolveAccess} from '@/lib/access';
-import {permittedHome} from '@/lib/navigation';
 import { redirect } from 'next/navigation';
 import { db } from '@/lib/db';
 import { startSession, endSession } from '@/lib/auth';
@@ -33,7 +31,7 @@ async function authenticate(form:FormData):Promise<EntranceResult> {
   await db().user.update({where:{id:user.id},data:{lastLoginAt:new Date()}});
   await db().auditLog.create({data:{restaurantId:user.restaurantId,actorId:user.id,action:'USER_SIGNED_IN',entity:'User',entityId:user.id,after:{signedIn:true}}});
   // Successful sign-ins also count toward the short throttle window.
-  return {error:'',outcome:'accepted',destination:permittedHome(await resolveAccess(db(),user))};
+  return {error:'',outcome:'accepted',destination:'/recipes'};
 }
 /** Keep the existing immediate-redirect entry point for non-cinematic callers. */
 export async function login(_previous:{error:string},form:FormData){

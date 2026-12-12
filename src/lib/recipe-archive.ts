@@ -3,10 +3,10 @@ import {can} from './permissions';
 import {randomUUID} from 'node:crypto';
 import {Prisma,type PrismaClient} from '@/generated/prisma/client';
 import {lockRecipeGraph,RecipeFeatureError} from './recipe-features';
-import type {SalesActor} from './sales-service';
-/** Serializes with recipe edits and component/special changes; never removes relationships. */
-export async function setRecipeArchived(prisma:PrismaClient,actor:SalesActor,id:string,archived:boolean){
- if(!can(actor,archived?'recipes.archive':'recipes.restore'))throw new RecipeFeatureError('Only Super Users can archive or restore recipes.');
+import type { PermissionActor } from './permissions';
+/** Serializes with recipe edits and component changes; never removes relationships. */
+export async function setRecipeArchived(prisma:PrismaClient,actor:PermissionActor & { id: string; restaurantId: string },id:string,archived:boolean){
+ if(!can(actor,archived?'recipes.archive':'recipes.restore'))throw new RecipeFeatureError('You do not have permission to change this recipe’s archive status.');
  if(!id)throw new RecipeFeatureError('Choose a recipe.');
  return prisma.$transaction(async tx=>{
   await lockRecipeGraph(tx,actor.restaurantId);

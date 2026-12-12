@@ -12,7 +12,7 @@ try {
     // Serializes first-run provisioning; reruns never reset existing credentials.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(7843201)`;
     if (await tx.user.count()) throw new Error('Accounts already exist. Use the administrator interface to add accounts. Seed will not overwrite passwords.');
-    const restaurant = await tx.restaurant.upsert({ where: { id: 'restaurant' }, update: {}, create: { id: 'restaurant', name: process.env.RESTAURANT_NAME || 'My Restaurant', settings: { create: {} } } });
+    const restaurant = await tx.restaurant.upsert({ where: { id: 'restaurant' }, update: {}, create: { id: 'restaurant', name: process.env.RESTAURANT_NAME || 'Cocotte' } });
     const user = await tx.user.create({ data: { name: input.name, email: input.email, role: 'SUPER_USER', passwordHash, restaurantId: restaurant.id } });
     await tx.auditLog.create({ data: { restaurantId: restaurant.id, actorId: user.id, action: 'INITIAL_ADMIN_CREATED', entity: 'User', entityId: user.id, after: { name: user.name, email: user.email, role: user.role } } });
   });

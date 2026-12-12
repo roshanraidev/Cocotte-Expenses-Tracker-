@@ -60,7 +60,7 @@ export async function deleteRecipe(form:FormData){
 }
 export async function restoreRecipe(form:FormData){
  const user=await requirePermission('recipes.restore');await setRecipeArchived(db(),user,clean(form.get('id'),100),false);
- revalidatePath('/recipes','layout');redirect('/recipes?notice=restored');
+ revalidatePath('/recipes','layout');redirect('/recipes?notice=restored&tab=active');
 }
 export async function archiveRecipeFormAction(_: {error:string},form:FormData):Promise<{error:string}>{
  try{await deleteRecipe(form);return {error:''};}catch(error){if(error instanceof RecipeFeatureError)return {error:error.message};throw error;}

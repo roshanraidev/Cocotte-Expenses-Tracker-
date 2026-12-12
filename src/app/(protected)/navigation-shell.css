@@ -19,7 +19,6 @@ body:has(.navigation-sheet[open]){overflow:hidden}
 .sheet-heading h2{font-family:Georgia,serif;font-size:21px}
 .sheet-body{padding:12px 20px calc(20px + env(safe-area-inset-bottom,0px));overflow-y:auto}
 .sheet-body .sidebar-profile{margin-top:22px}
-.sheet-body .workspace-control{margin-top:22px}
 .sheet-body .nav-item{min-height:44px}
 .mobile-bottom{position:fixed;bottom:0;left:0;right:0;z-index:40;display:grid;padding:6px max(6px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(6px,env(safe-area-inset-left,0px));border-top:1px solid #c8b98f;background:#fcfbf5f5;box-shadow:0 -4px 20px #143c2810;backdrop-filter:blur(14px)}
 .mobile-bottom>a,.mobile-bottom>button{min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:10px;color:#52675b;font-size:11px;font-weight:600;min-width:0;transition:background 200ms,color 200ms}
@@ -76,7 +75,6 @@ body:has(.navigation-sheet[open]){overflow:hidden}
 .adaptive-shell .recipe-mobile-heading{position:sticky;z-index:20}
 .adaptive-shell .workspace{min-height:100%;padding-top:16px}
 .adaptive-shell .workspace :is(input,textarea,button,a){scroll-margin-block:64px 24px}
-.adaptive-shell .operational-heading{margin-bottom:12px}
 @media(max-width:767px){
  body:has(.adaptive-shell){overflow:hidden}
  .adaptive-shell{position:fixed;inset:0;bottom:var(--keyboard-inset,0px);min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:var(--background,#faf9f5);isolation:isolate}
@@ -84,12 +82,8 @@ body:has(.navigation-sheet[open]){overflow:hidden}
  .adaptive-shell .workspace{padding:14px max(14px,env(safe-area-inset-right,0px)) 24px max(14px,env(safe-area-inset-left,0px));min-height:100%}
  .adaptive-shell .workspace :is(input,textarea,button,a){scroll-margin-block:64px 24px}
  .mobile-bottom{position:relative;inset:auto;z-index:30;flex-shrink:0}
- .adaptive-shell .operational-heading{gap:0;margin-bottom:12px}
- .adaptive-shell .operational-heading .week-toolbar{width:100%;padding:10px 12px}
- .adaptive-shell .operational-heading .week-toolbar p{font-size:12px}
  .adaptive-shell .recipe-heading-actions{width:100%;min-height:44px}
  .adaptive-shell .recipe-identity-copy:has([data-shell-heading]) .eyebrow{display:block}
- .adaptive-shell .report-heading{padding-top:12px}
  .adaptive-shell .navigation-sheet{max-height:calc(100dvh - 20px);max-height:calc(100% - 20px)}
 }
 @media(max-width:359px){.application-header{gap:8px}.mobile-identity{font-size:20px}.mobile-chef{width:30px}.application-page-context{padding-left:8px}.application-page-context p{font-size:12px}}
@@ -104,9 +98,6 @@ body:has(.navigation-sheet[open]){overflow:hidden}
  .application-page-context p{font:22px/1.2 Georgia,serif;letter-spacing:-.3px;-webkit-line-clamp:1}
  .application-page-context small{font-size:11px}
  .application-header-actions{display:flex;gap:16px;align-items:center;flex-shrink:0}
- .application-header-actions .workspace-control{margin:0;width:190px}
- .application-header-actions .workspace-control label{display:none}
- .application-header-actions .workspace-select{min-height:40px;padding:8px 10px;color:#fff7e8;font-size:12px}
  .header-account{position:relative}
  .header-account>summary{display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 12px;border:1px solid #d0b57366;border-radius:10px;cursor:pointer;font-size:12px;list-style:none;color:#f8edcd}
  .header-account>summary::-webkit-details-marker{display:none}
@@ -116,13 +107,11 @@ body:has(.navigation-sheet[open]){overflow:hidden}
  .header-account-panel .sidebar-profile{margin:0;border:0;padding:4px}
  .adaptive-shell .recipe-heading-actions{justify-content:flex-end;width:100%}
  .adaptive-shell .recipe-mobile-heading{min-height:56px}
- .adaptive-shell .operational-heading{justify-content:flex-end}
 }
 @media(min-width:768px) and (max-width:1023px){
  .application-header{padding-inline:18px;gap:12px}
  .application-page-context p{font-size:18px}
  .application-header-actions{gap:10px}
- .application-header-actions .workspace-control{width:150px}
  .header-account>summary{padding:8px 10px}
  .header-account>summary>span{display:none}
 }
@@ -134,3 +123,5 @@ body:has(.navigation-sheet[open]){overflow:hidden}
  .adaptive-shell [data-shell-heading],.adaptive-shell .recipe-heading-identity:has([data-shell-heading]){position:static!important;width:auto!important;height:auto!important;margin:0!important;clip-path:none!important;white-space:normal!important;overflow:visible!important}
  .adaptive-shell .eyebrow:has(+[data-shell-heading]){display:block}
 }
+.install-app-link{display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 4px;color:#f4e4ba;font-size:13px;cursor:pointer}
+.install-app-link:hover{text-decoration:underline}
