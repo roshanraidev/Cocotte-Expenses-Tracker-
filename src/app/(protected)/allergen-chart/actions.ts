@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { requirePermission } from '@/lib/auth';
-import { ChartError, importReference, publishChart, saveChartPatch, storeChefSignature } from '@/lib/allergen-chart/service';
+import { ChartConflict, ChartError, importReference, publishChart, saveChartPatch, storeChefSignature } from '@/lib/allergen-chart/service';
 
 import { readSignature } from '@/lib/allergen-chart/signature';
 
@@ -31,6 +31,7 @@ export async function changeAllergenChart(operation: 'import' | 'save' | 'publis
     revalidatePath('/allergen-chart');
     return { revision: next, error: '' };
   } catch (error) {
+    if (error instanceof ChartConflict) return { error: error.message, conflict: true };
     if (error instanceof ChartError) return { error: error.message };
     console.error('Allergen chart write failed', error instanceof Error ? error.name : 'unknown');
     return { error: 'The chart could not be saved. Reopen it to check the latest version before retrying.' };

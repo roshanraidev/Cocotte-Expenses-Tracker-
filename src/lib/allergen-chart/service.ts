@@ -75,13 +75,14 @@ export async function chartHistory(restaurantId: string) {
 }
 
 export class ChartError extends Error {}
+export class ChartConflict extends ChartError {}
 
 async function write(actor: Actor, expected: number, operation: 'import' | 'save' | 'patch' | 'publish', input?: unknown) {
   return db().$transaction(async tx => {
     const lock = `allergen-chart:${actor.restaurantId}`;
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${lock}, 0))`;
     const current = await latest(tx, actor.restaurantId);
-    if ((current?.revision ?? 0) !== expected) throw new ChartError('The chart changed in another window. Reopen the draft before continuing.');
+    if ((current?.revision ?? 0) !== expected) throw new ChartConflict('The chart changed in another window. Reopen the draft before continuing.');
     if (operation === 'import' && current) throw new ChartError('This chart already has a draft.');
     if (operation === 'publish' && (!current || current.publishedAt)) throw new ChartError('Save a draft before publishing.');
     let submitted = operation === 'import' ? november : operation === 'publish' ? current?.document : input;

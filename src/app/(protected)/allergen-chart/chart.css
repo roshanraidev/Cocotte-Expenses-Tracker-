@@ -84,3 +84,6 @@
 .allergen-signing-controls{display:grid;gap:.5rem;min-width:0}
 .allergen-signing-controls legend{font-weight:600}
 .allergen-signature-pad{display:block;box-sizing:border-box;width:min(100%,320px);aspect-ratio:320/104;border:1px solid #aab7ae;border-radius:4px;background:#fff;color:#000;touch-action:none;user-select:none;cursor:crosshair}
+
+.allergen-review-progress{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+.allergen-review-progress progress{width:8rem;accent-color:#214732}

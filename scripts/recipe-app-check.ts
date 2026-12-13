@@ -385,6 +385,10 @@ try {
   await expect(page.getByRole('button', { name: 'Import November chart as draft' })).toHaveCount(0);
   await expect(installedPage.getByRole('button', { name: 'Continue editing draft' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Continue editing draft', exact: true }).click();
+  const saveStatus = page.locator('#draft-save-status');
+  await expect(saveStatus).toHaveText('All changes saved');
+  await expect(page.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+  await expect(page.getByRole('progressbar', { name: '140 cells remain unverified' })).toBeVisible();
   await expect(page.locator('#main-content').getByText('140 cells need Head Chef review.', { exact: true })).toBeVisible();
   const chartTable = page.locator('.allergen-screen .allergen-grid');
   await expect(chartTable.locator('.allergen-dish')).toHaveCount(64);
@@ -402,19 +406,30 @@ try {
   await page.getByRole('button', { name: 'Review flagged cells' }).click();
   const flaggedReview = page.getByRole('group', { name: 'Flagged allergen cells' });
   await expect(flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ })).toHaveCount(10);
+  const categorySelection = flaggedReview.getByRole('checkbox', { name: /Select all .* flagged cells in/ }).first();
+  await categorySelection.check();
+  const selectedCells = Number((await categorySelection.evaluate(el => el.parentElement?.textContent ?? '')).match(/all (\d+)/)?.[1]);
+  assert(selectedCells >= 14);
+  await expect(flaggedReview.getByRole('button', { name: `Confirm selected (${selectedCells})`, exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Clear selection' }).click();
   await flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ }).first().check();
   await expect(flaggedReview.getByRole('button', { name: 'Confirm selected (14)' })).toBeEnabled();
   page.once('dialog', dialog => dialog.dismiss());
   await flaggedReview.getByRole('button', { name: 'Confirm selected (14)' }).click();
   await expect(page.getByText('140 cells need Head Chef review.', { exact: true })).toBeVisible();
+  await page.route('**/allergen-chart', route => route.request().method() === 'POST' ? route.abort() : route.continue());
   page.once('dialog', dialog => dialog.accept());
   await flaggedReview.getByRole('button', { name: 'Confirm selected (14)' }).click();
+  await expect(saveStatus).toHaveText('Unsaved changes');
   await expect(flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ })).toHaveCount(9);
   await expect(page.getByText('126 cells need Head Chef review.', { exact: true })).toBeVisible();
+  await expect(saveStatus).toHaveText('Save failed');
+  await expect(page.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+  await page.unroute('**/allergen-chart');
   assert.deepEqual((await workingChart('restaurant'))?.document, reference);
   const saveStarted = performance.now();
   await page.getByRole('button', { name: 'Save draft' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Draft saved.' })).toBeVisible();
+  await expect(saveStatus).toHaveText('All changes saved');
   console.log('Browser draft save completed in ' + Math.round(performance.now() - saveStarted) + ' ms.');
   const bulkRevision = await prisma.allergenChartVersion.findFirstOrThrow({
     where: { restaurantId: 'restaurant' }, orderBy: { revision: 'desc' }, include: { changes: true, categories: true },
@@ -428,12 +443,32 @@ try {
     assert.equal(change.previousUncertain, true);
     assert.equal(change.newUncertain, false);
   }
+  const chartDateInput = page.getByLabel('Chart date');
+  await page.route('**/allergen-chart', async route => {
+    if (route.request().method() === 'POST') await new Promise(resolve => setTimeout(resolve, 1250));
+    await route.continue();
+  });
+  await chartDateInput.fill('2026-11-29');
+  await expect(saveStatus).toHaveText('Unsaved changes');
+  await expect(saveStatus).toHaveText('Saving');
+  await chartDateInput.fill('2026-11-30');
+  await expect(saveStatus).toHaveText('All changes saved', { timeout: 10_000 });
+  await page.unroute('**/allergen-chart');
+  const autosaved = (await workingChart('restaurant'))!;
+  assert.equal(autosaved.document.chartDate, '2026-11-30');
+  assert.equal(autosaved.revision, bulkRevision.revision + 2);
+  const reopened = await desktop.newPage();
+  await reopened.goto(base + '/allergen-chart');
+  await reopened.getByRole('button', { name: 'Continue editing draft' }).click();
+  await expect(reopened.getByLabel('Chart date')).toHaveValue('2026-11-30');
+  await expect(reopened.getByText('126 cells remain unverified', { exact: true })).toBeVisible();
+  await reopened.close();
   // Keep the initial 64 reference values intact and explicitly acknowledge the all-blank rows for this fixture only.
   const confirmed = structuredClone(reference);
   confirmed.chartDate = '2026-11-30';
   for (const category of confirmed.categories) for (const dish of category.dishes) for (const cell of dish.cells) cell.uncertain = false;
-  const nextRevision = await saveChart(reviewer, bulkRevision.revision, confirmed);
-  assert.equal(nextRevision, 3);
+  const nextRevision = await saveChart(reviewer, autosaved.revision, confirmed);
+  assert.equal(nextRevision, autosaved.revision + 1);
   await page.reload();
   await page.getByRole('button', { name: 'Continue editing draft', exact: true }).click();
   const orangeCell = chartTable.getByRole('button', { name: 'Warm Baguette, Salted Butter · Milk · X · Can be removed' });
@@ -463,8 +498,8 @@ try {
   await chartTable.getByRole('button', { name: 'Move Sides down', exact: true }).click();
   await expect(chartTable.locator('.allergen-category').nth(4).locator('th').first()).toHaveText('Sauces');
   await chartTable.getByRole('button', { name: 'Move Sides up', exact: true }).click();
-  await page.getByRole('button', { name: 'Save draft' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Draft saved.' })).toBeVisible();
+  await expect(saveStatus).toHaveText('All changes saved');
+  await expect(page.getByRole('button', { name: 'Review and sign' })).toBeEnabled();
   assert.equal(await publishedChart('restaurant'), null);
   await page.getByRole('button', { name: 'Preview chart' }).click();
   await page.getByRole('searchbox', { name: 'Search dish' }).fill('baguette');

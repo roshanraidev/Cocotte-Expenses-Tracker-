@@ -2,11 +2,11 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { PublicationRefresh } from './publication-refresh';
 import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react';
 import {
-  changedCells, columns, emptyCell, makeDraftPatch, uncertainCount, type ChartCell, type ChartDocument,
+  changedCells, columns, emptyCell, makeDraftPatch, uncertainCount, type ChartCell, type ChartDish, type ChartDocument,
 } from '@/lib/allergen-chart/document';
 import { formatSigningDate, signatureSchema, type Signature } from '@/lib/allergen-chart/signature';
 import { changeAllergenChart, updateChefSignature } from './actions';
@@ -54,6 +54,11 @@ export function ChartWorkspace({ published: serverPublication, working, editable
   const [revision, setRevision] = useState(working?.revision ?? 0);
   const baseline = useRef<ChartDocument | null>(null);
   const inFlight = useRef(false);
+  const draftSaveInFlight = useRef(false);
+  const editSequence = useRef(0);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [initialFlagged, setInitialFlagged] = useState(0);
   const [reviewing, setReviewing] = useState(false);
   const [reviewSelection, setReviewSelection] = useState<Set<string>>(new Set());
   const [stale, setStale] = useState(false);
@@ -81,7 +86,10 @@ export function ChartWorkspace({ published: serverPublication, working, editable
     .filter(category => category.dishes.length) }), [active, editing, categoryFilter, search]);
 
   const mutate = useCallback((update: (document: ChartDocument) => ChartDocument) => {
-    if (inFlight.current) return;
+    if (inFlight.current && !draftSaveInFlight.current) return;
+    editSequence.current += 1;
+    setSaveFailed(false);
+    setError('');
     setDraft(current => current ? update(current) : current);
     setDirty(true);
     setNotice('');
@@ -102,26 +110,34 @@ export function ChartWorkspace({ published: serverPublication, working, editable
     if (inFlight.current || stale) return;
     const patch = operation === 'save' && baseline.current && draft ? makeDraftPatch(baseline.current, draft) : undefined;
     if (operation === 'save' && !patch) return;
+    const save = operation === 'save';
+    const savedSequence = editSequence.current;
     inFlight.current = true;
-    setBusy(true);
+    draftSaveInFlight.current = save;
+    if (save) setSaving(true);
+    else setBusy(true);
+    setSaveFailed(false);
     setError('');
-    setNotice(operation === 'save' ? 'Saving draft…' : '');
+    setNotice('');
     try {
       const result = await changeAllergenChart(operation, revision, operation === 'publish' ? signingInk : patch, verified);
       if (result.error) {
         setNotice('');
-        setStale(/reopen/i.test(result.error));
-        setError(operation === 'save' ? 'Save failed. ' + result.error : result.error);
+        setStale('conflict' in result && result.conflict === true);
+        setSaveFailed(save);
+        setError(result.error);
         return;
       }
       if (result.revision !== undefined) {
         setRevision(result.revision);
-        if (operation === 'save' && draft && result.revision !== revision) {
+        if (save && draft) {
           baseline.current = draft;
-          setSavedDraft({ revision: result.revision, document: draft, publishedAt: null, verifierName: null, signature: null });
+          if (result.revision !== revision) {
+            setSavedDraft({ revision: result.revision, document: draft, publishedAt: null, verifierName: null, signature: null });
+          }
         }
       }
-      setDirty(false);
+      setDirty(save && editSequence.current !== savedSequence);
       setConfirming(false);
       setVerified(false);
       if ('publication' in result && result.publication) {
@@ -131,16 +147,36 @@ export function ChartWorkspace({ published: serverPublication, working, editable
         setCategoryFilter('');
         setMode('view');
       }
-      setNotice(operation === 'import' ? 'November reference imported as an unpublished draft.' : operation === 'save' ? 'Draft saved.' : 'Verified chart published.');
+      if (!save) setNotice(operation === 'import' ? 'November reference imported as an unpublished draft.' : 'Verified chart published.');
       if (operation === 'import') router.refresh();
     } catch {
       setNotice('');
-      setError(operation === 'save' ? 'Save failed. Try saving again.' : 'The action could not be completed. Check the latest chart before retrying.');
+      setSaveFailed(save);
+      setError(save ? 'Try saving again.' : 'The action could not be completed. Check the latest chart before retrying.');
     } finally {
       inFlight.current = false;
-      setBusy(false);
+      draftSaveInFlight.current = false;
+      if (save) setSaving(false);
+      else setBusy(false);
     }
   }
+
+  const autosave = useEffectEvent(() => { void perform('save'); });
+  useEffect(() => {
+    if (mode === 'view' || !draft || !dirty || busy || saving || stale || saveFailed) return;
+    const timer = window.setTimeout(() => autosave(), 850);
+    return () => window.clearTimeout(timer);
+  }, [mode, draft, dirty, busy, saving, stale, saveFailed]);
+
+  useEffect(() => {
+    if (mode === 'view' || (!dirty && !saving)) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [mode, dirty, saving]);
 
   async function storeSignature(strokes: Signature | null) {
     if (inFlight.current) return;
@@ -172,6 +208,8 @@ export function ChartWorkspace({ published: serverPublication, working, editable
     if (!saved) return;
     setRevision(saved.revision);
     setDraft(saved.document);
+    setSaveFailed(false);
+    setInitialFlagged(uncertainCount(saved.document));
     baseline.current = saved.document;
     setReviewing(false);
     setReviewSelection(new Set());
@@ -238,7 +276,7 @@ export function ChartWorkspace({ published: serverPublication, working, editable
 
   const publicationReasons = [
     !signer && 'A Super User must sign and publish this chart.',
-    busy && 'Wait for the current action to finish.',
+    (busy || saving) && 'Wait for the current action to finish.',
     stale && 'Reopen the latest draft before publishing.',
     dirty && 'Save the draft before publishing.',
     saved?.publishedAt && revision === saved.revision && 'This revision is already published.',
@@ -246,12 +284,27 @@ export function ChartWorkspace({ published: serverPublication, working, editable
     flagged > 0 && `${flagged} cells need Head Chef review.`,
     !draft?.categories.some(category => category.dishes.some(dish => !dish.archived)) && 'Add at least one active dish.',
   ].filter(Boolean);
-  const reviewDishes = useMemo(() => reviewing ? draft?.categories.flatMap(category => category.dishes
-    .filter(dish => !dish.archived && dish.cells.some(cell => cell.uncertain))
-    .map(dish => ({ dish, category: category.name }))) ?? [] : [], [draft, reviewing]);
+  const reviewCategories = useMemo(() => reviewing ? draft?.categories.map(category => ({
+    ...category, dishes: category.dishes.filter(dish => !dish.archived && dish.cells.some(cell => cell.uncertain)),
+  })).filter(category => category.dishes.length) ?? [] : [], [draft, reviewing]);
+
+  function flaggedKeys(dishes: ChartDish[]) {
+    return dishes.flatMap(dish => dish.cells.flatMap((cell, column) => cell.uncertain ? [dish.id + ':' + column] : []));
+  }
+
+  function changeSelection(keys: string[], checked: boolean) {
+    setReviewSelection(previous => {
+      const next = new Set(previous);
+      for (const key of keys) {
+        if (checked) next.add(key);
+        else next.delete(key);
+      }
+      return next;
+    });
+  }
 
   function confirmSelectedCells() {
-    if (!reviewSelection.size || !window.confirm('Confirm the selected cells as reviewed? Their current values and highlighting will be kept. Blank cells will remain unrecorded.')) return;
+    if (!reviewSelection.size || !window.confirm(`I have reviewed all ${reviewSelection.size} selected cells. Confirm review? Values and highlighting will be kept. Blank cells will remain unrecorded.`)) return;
     mutate(document => ({ ...document, categories: document.categories.map(category => ({
       ...category, dishes: category.dishes.map(dish => ({
         ...dish, cells: dish.cells.map((cell, column) => cell.uncertain && reviewSelection.has(dish.id + ':' + column)
@@ -282,10 +335,10 @@ export function ChartWorkspace({ published: serverPublication, working, editable
       {mode === 'view' && editable && <Link href="/allergen-chart?history=1" className="btn btn-secondary">Version history</Link>}
       {mode !== 'view' && <>
         <button className="btn btn-secondary" disabled={busy} onClick={() => setMode(editing ? 'preview' : 'edit')}>{editing ? 'Preview chart' : 'Back to editor'}</button>
-        <button className="btn" disabled={busy || !dirty || stale} onClick={() => void perform('save')}>Save draft</button>
+        <button className="btn" disabled={busy || saving || !dirty || stale} aria-describedby="draft-save-status" onClick={() => void perform('save')}>Save draft</button>
         <button className="btn btn-secondary" disabled={!!publicationReasons.length} aria-describedby={publicationReasons.length ? "publication-reasons" : undefined}
           onClick={() => { setConfirming(true); selectInk(savedSignature ?? []); }}>Review and sign</button>
-        <button className="btn btn-secondary" disabled={busy} onClick={() => {
+        <button className="btn btn-secondary" disabled={busy || saving} onClick={() => {
           if (dirty && !window.confirm('Discard unsaved changes? The last saved draft will remain available.')) return;
           setMode('view');
           if (stale) router.refresh();
@@ -297,6 +350,13 @@ export function ChartWorkspace({ published: serverPublication, working, editable
       </>}
     </div>
     <div className="allergen-toolbar allergen-notice">
+      {mode !== 'view' && <>
+        <p id="draft-save-status" role="status">{saving ? 'Saving' : saveFailed ? 'Save failed' : dirty ? 'Unsaved changes' : 'All changes saved'}</p>
+        <label className="allergen-review-progress">
+          {flagged} cells remain unverified
+          <progress max={Math.max(initialFlagged, flagged, 1)} value={flagged ? Math.max(initialFlagged - flagged, 0) : Math.max(initialFlagged, 1)} />
+        </label>
+      </>}
       {mode === 'view' && published && <p>Published version {published.revision} · Verified by {published.verifierName} on {formatSigningDate(published.publishedAt!)}.</p>}
       {mode === 'view' && !published && <p>No verified allergen chart has been published.</p>}
       {mode === 'view' && editable && saved && !saved.publishedAt && <>
@@ -361,47 +421,42 @@ export function ChartWorkspace({ published: serverPublication, working, editable
       </div>
     </section>}
     {editing && reviewing && <fieldset disabled={busy} className="allergen-toolbar allergen-review" aria-label="Flagged allergen cells">
-      <p>Select the cells you have checked individually, or select the flagged cells for a dish you have reviewed. Save the draft after confirming. Blank values stay unrecorded.</p>
+      <p>Select checked cells individually, by dish or by category. Confirm only after checking every selected cell. Confirmed reviews save automatically. Blank values stay unrecorded.</p>
       <button type="button" className="btn" disabled={!reviewSelection.size} onClick={confirmSelectedCells}>
         Confirm selected ({reviewSelection.size})
       </button>
       {!!reviewSelection.size && <button type="button" className="btn btn-secondary ml-2" onClick={() => setReviewSelection(new Set())}>Clear selection</button>}
-      {!reviewDishes.length && <p>{dirty ? 'All flagged cells reviewed. Save the draft to continue.' : 'No active dishes need review.'}</p>}
-      {reviewDishes.map(({ dish, category }) => <fieldset key={dish.id}>
-        <legend>{dish.name} · {category}</legend>
-        <label className="allergen-check mb-2">
-          <input type="checkbox" checked={dish.cells.every((cell, column) => !cell.uncertain || reviewSelection.has(dish.id + ':' + column))}
-            onChange={event => {
-              const checked = event.currentTarget.checked;
-              setReviewSelection(previous => {
-                const next = new Set(previous);
-                dish.cells.forEach((cell, column) => {
-                  if (!cell.uncertain) return;
-                  const key = dish.id + ':' + column;
-                  if (checked) next.add(key);
-                  else next.delete(key);
-                });
-                return next;
-              });
-            }} /> Select flagged cells for {dish.name}
-        </label>
-        <div className="allergen-review-options">{dish.cells.map((cell, column) => {
-          if (!cell.uncertain) return null;
-          const key = dish.id + ':' + column;
-          return <label className="allergen-check" key={key}>
-            <input type="checkbox" checked={reviewSelection.has(key)} onChange={event => {
-              const checked = event.currentTarget.checked;
-              setReviewSelection(previous => {
-                const next = new Set(previous);
-                if (checked) next.add(key);
-                else next.delete(key);
-                return next;
-              });
-            }} />
-            {columns[column]} · {cell.value || 'Not recorded'}{cell.removable && ' · Can be removed'}
-          </label>;
-        })}</div>
-      </fieldset>)}
+      {!reviewCategories.length && <p>No active dishes need review.</p>}
+      {reviewCategories.map(category => {
+        const categoryKeys = flaggedKeys(category.dishes);
+        return <fieldset key={category.id}>
+          <legend>{category.name}</legend>
+          <label className="allergen-check mb-2">
+            <input type="checkbox" checked={categoryKeys.every(key => reviewSelection.has(key))}
+              onChange={event => changeSelection(categoryKeys, event.currentTarget.checked)} />
+            Select all {categoryKeys.length} flagged cells in {category.name}
+          </label>
+          {category.dishes.map(dish => {
+            const dishKeys = flaggedKeys([dish]);
+            return <fieldset key={dish.id}>
+              <legend>{dish.name}</legend>
+              <label className="allergen-check mb-2">
+                <input type="checkbox" checked={dishKeys.every(key => reviewSelection.has(key))}
+                  onChange={event => changeSelection(dishKeys, event.currentTarget.checked)} />
+                Select flagged cells for {dish.name}
+              </label>
+              <div className="allergen-review-options">{dish.cells.map((cell, column) => {
+                if (!cell.uncertain) return null;
+                const key = dish.id + ':' + column;
+                return <label className="allergen-check" key={key}>
+                  <input type="checkbox" checked={reviewSelection.has(key)} onChange={event => changeSelection([key], event.currentTarget.checked)} />
+                  {columns[column]} · {cell.value || 'Not recorded'}{cell.removable && ' · Can be removed'}
+                </label>;
+              })}</div>
+            </fieldset>;
+          })}
+        </fieldset>;
+      })}
     </fieldset>}
     {shown && !(editing && reviewing) && <fieldset disabled={busy} className="allergen-chart-frame"><div className="allergen-scroll allergen-screen" role="region" aria-label="Scrollable allergen chart" tabIndex={0}>
       {shown.categories.length ? <ChartTable chart={shown} verified={mode === 'view' ? signature : undefined} editor={editor} /> : <p>No dishes match.</p>}
