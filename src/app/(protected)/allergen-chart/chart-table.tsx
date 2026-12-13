@@ -3,6 +3,9 @@ import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { columns, crossContamination, formatChartDate, referenceWidths, type ChartDocument } from '@/lib/allergen-chart/document';
 
+import { formatSigningDate, type ChartVerification } from '@/lib/allergen-chart/signature';
+import { SignatureInk } from './signature-ink';
+
 type Category = ChartDocument['categories'][number];
 type Editor = {
   category: (category: Category, index: number) => ReactNode;
@@ -12,7 +15,7 @@ type Editor = {
 
 export const ChartTable = memo(function ChartTable({ chart, verified, editor }: {
   chart: ChartDocument;
-  verified?: { name: string; publishedAt: string };
+  verified?: ChartVerification;
   editor?: Editor;
 }) {
   return <div className={`allergen-document${editor ? ' allergen-document-edit' : ''}`}>
@@ -51,7 +54,9 @@ export const ChartTable = memo(function ChartTable({ chart, verified, editor }: 
       </div>
       <div className="allergen-signature">
         <div>Head Chef to Sign &amp; Date:</div>
-        {verified && <p>{verified.name} · {formatChartDate(verified.publishedAt.slice(0, 10))}</p>}
+        {verified?.signature && <SignatureInk className="allergen-published-signature" strokes={verified.signature}
+          role="img" aria-label={`Handwritten signature of ${verified.name}`} />}
+        {verified && <p>{verified.name} · <time dateTime={verified.publishedAt}>{formatSigningDate(verified.publishedAt)}</time></p>}
         {chart.chartDate && <p>Chart date · {formatChartDate(chart.chartDate)}</p>}
       </div>
     </div>

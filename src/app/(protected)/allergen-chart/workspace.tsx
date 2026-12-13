@@ -8,11 +8,13 @@ import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react';
 import {
   changedCells, columns, emptyCell, makeDraftPatch, uncertainCount, type ChartCell, type ChartDocument,
 } from '@/lib/allergen-chart/document';
-import { changeAllergenChart } from './actions';
+import { formatSigningDate, signatureSchema, type Signature } from '@/lib/allergen-chart/signature';
+import { changeAllergenChart, updateChefSignature } from './actions';
+import { SignaturePad } from './signature-pad';
 import { CellEditor } from './cell-editor';
 import { ChartTable } from './chart-table';
 
-type Version = { revision: number; document: ChartDocument; verifierName: string | null; publishedAt: string | null };
+type Version = { revision: number; document: ChartDocument; verifierName: string | null; publishedAt: string | null; signature: Signature | null };
 type Mode = 'view' | 'edit' | 'preview';
 type Drag = { id: string; category?: string };
 
@@ -38,7 +40,10 @@ function Reorder({ label, index, count, move, start }: {
   </span>;
 }
 
-export function ChartWorkspace({ published, working, editable }: { published: Version | null; working: Version | null; editable: boolean }) {
+export function ChartWorkspace({ published, working, editable, signer }: {
+  published: Version | null; working: Version | null; editable: boolean;
+  signer: { name: string; saved: Signature | null } | null;
+}) {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>('view');
   const [draft, setDraft] = useState<ChartDocument | null>(null);
@@ -58,6 +63,9 @@ export function ChartWorkspace({ published, working, editable }: { published: Ve
   const [categoryFilter, setCategoryFilter] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [verified, setVerified] = useState(false);
+  const [savedSignature, setSavedSignature] = useState(signer?.saved ?? null);
+  const [signingInk, setSigningInk] = useState<Signature>([]);
+  const hasSigningInk = useMemo(() => signatureSchema.safeParse(signingInk).success, [signingInk]);
   const [selected, setSelected] = useState<{ dishId: string; column: number; x: number; y: number } | null>(null);
   const drag = useRef<Drag | null>(null);
   const cellButton = useRef<HTMLButtonElement | null>(null);
@@ -97,7 +105,7 @@ export function ChartWorkspace({ published, working, editable }: { published: Ve
     setError('');
     setNotice(operation === 'save' ? 'Saving draft…' : '');
     try {
-      const result = await changeAllergenChart(operation, revision, patch, verified);
+      const result = await changeAllergenChart(operation, revision, operation === 'publish' ? signingInk : patch, verified);
       if (result.error) {
         setNotice('');
         setStale(/reopen/i.test(result.error));
@@ -106,9 +114,9 @@ export function ChartWorkspace({ published, working, editable }: { published: Ve
       }
       if (result.revision !== undefined) {
         setRevision(result.revision);
-        if (operation === 'save' && draft) {
+        if (operation === 'save' && draft && result.revision !== revision) {
           baseline.current = draft;
-          setSavedDraft({ revision: result.revision, document: draft, publishedAt: null, verifierName: null });
+          setSavedDraft({ revision: result.revision, document: draft, publishedAt: null, verifierName: null, signature: null });
         }
       }
       setDirty(false);
@@ -124,6 +132,32 @@ export function ChartWorkspace({ published, working, editable }: { published: Ve
       inFlight.current = false;
       setBusy(false);
     }
+  }
+
+  async function storeSignature(strokes: Signature | null) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await updateChefSignature(strokes);
+      if (result.error) setError(result.error);
+      else {
+        setSavedSignature(strokes);
+        setNotice(strokes ? 'Signature saved for future use.' : 'Saved signature cleared.');
+      }
+    } catch {
+      setError('The saved signature could not be updated. Try again.');
+    } finally {
+      setBusy(false);
+      inFlight.current = false;
+    }
+  }
+
+  function selectInk(strokes: Signature) {
+    setSigningInk(strokes);
+    setVerified(false);
   }
 
   function start() {
@@ -192,9 +226,10 @@ export function ChartWorkspace({ published, working, editable }: { published: Ve
     },
   } : undefined, [editing, draft, mutate, changeCategory, changeDish]);
   const selectedDish = selected && draft?.categories.flatMap(category => category.dishes).find(dish => dish.id === selected.dishId);
-  const signature = published?.verifierName && published.publishedAt ? { name: published.verifierName, publishedAt: published.publishedAt } : undefined;
+  const signature = published?.verifierName && published.publishedAt ? { name: published.verifierName, publishedAt: published.publishedAt, signature: published.signature } : undefined;
 
   const publicationReasons = [
+    !signer && 'A Super User must sign and publish this chart.',
     busy && 'Wait for the current action to finish.',
     stale && 'Reopen the latest draft before publishing.',
     dirty && 'Save the draft before publishing.',
@@ -241,7 +276,7 @@ export function ChartWorkspace({ published, working, editable }: { published: Ve
         <button className="btn btn-secondary" disabled={busy} onClick={() => setMode(editing ? 'preview' : 'edit')}>{editing ? 'Preview chart' : 'Back to editor'}</button>
         <button className="btn" disabled={busy || !dirty || stale} onClick={() => void perform('save')}>Save draft</button>
         <button className="btn btn-secondary" disabled={!!publicationReasons.length} aria-describedby={publicationReasons.length ? "publication-reasons" : undefined}
-          onClick={() => { setConfirming(true); setVerified(false); }}>Publish changes</button>
+          onClick={() => { setConfirming(true); selectInk(savedSignature ?? []); }}>Publish changes</button>
         <button className="btn btn-secondary" disabled={busy} onClick={() => {
           if (dirty && !window.confirm('Discard unsaved changes? The last saved draft will remain available.')) return;
           setMode('view');
@@ -254,7 +289,7 @@ export function ChartWorkspace({ published, working, editable }: { published: Ve
       </>}
     </div>
     <div className="allergen-toolbar allergen-notice">
-      {mode === 'view' && published && <p>Published version {published.revision} · Verified by {published.verifierName} on {new Date(published.publishedAt!).toLocaleDateString('en-GB', { timeZone: 'Europe/London' })}.</p>}
+      {mode === 'view' && published && <p>Published version {published.revision} · Verified by {published.verifierName} on {formatSigningDate(published.publishedAt!)}.</p>}
       {mode === 'view' && !published && <p>No verified allergen chart has been published.</p>}
       {mode !== 'view' && !!publicationReasons.length && <ul id="publication-reasons" aria-label="Reasons publication is unavailable">
         {publicationReasons.map(reason => <li key={String(reason)}>{reason}</li>)}
@@ -282,11 +317,33 @@ export function ChartWorkspace({ published, working, editable }: { published: Ve
           {' · Removable '}{change.previousRemovable ? 'yes' : 'no'} → {change.newRemovable ? 'yes' : 'no'}
         </li>)}</ul>
       </details>}
-      {!verified && <p id="verification-required">Confirm verification under your name to enable publication.</p>}
-      <label className="allergen-check"><input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)} /> I have verified the chart and approve publication under my name.</label>
+      {signer && <fieldset disabled={busy} className="allergen-signing-controls">
+        <legend>Head Chef to Sign &amp; Date:</legend>
+        <p>{signer.name} · The date and time are recorded in Europe/London when you publish.</p>
+        <SignaturePad strokes={signingInk} onChange={selectInk} disabled={busy} />
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn btn-secondary" disabled={!signingInk.length} onClick={() => selectInk([])}>Clear signature</button>
+          {savedSignature && <button type="button" className="btn btn-secondary" onClick={() => selectInk(savedSignature)}>Use saved signature</button>}
+          <button type="button" className="btn btn-secondary" disabled={!hasSigningInk}
+            onClick={() => void storeSignature(signingInk)}>{savedSignature ? 'Update signature' : 'Save signature for future use'}</button>
+          {savedSignature && <button type="button" className="btn btn-secondary" onClick={() => {
+            if (window.confirm('Clear your saved signature from future use? Published signatures will be kept.')) {
+              selectInk([]);
+              void storeSignature(null);
+            }
+          }}>Remove saved signature</button>}
+        </div>
+      </fieldset>}
+      {(!hasSigningInk || !verified) && <ul id="verification-required">
+        {!hasSigningInk && <li>Draw or select your saved signature.</li>}
+        {!verified && <li>Confirm verification and signing under your name.</li>}
+      </ul>}
+      <label className="allergen-check"><input type="checkbox" disabled={!hasSigningInk || busy} checked={verified}
+        onChange={event => setVerified(event.target.checked)} /> I have verified the chart and agree to sign and publish this version under my name.</label>
       <div className="flex gap-2">
-        <button className="btn btn-secondary" onClick={() => setConfirming(false)}>Cancel</button>
-        <button className="btn" disabled={!verified || !!publicationReasons.length} aria-describedby={!verified ? "verification-required" : undefined} onClick={() => void perform('publish')}>Confirm and publish</button>
+        <button className="btn btn-secondary" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
+        <button className="btn" disabled={!hasSigningInk || !verified || !!publicationReasons.length}
+          aria-describedby={!hasSigningInk || !verified ? "verification-required" : undefined} onClick={() => void perform('publish')}>Confirm and publish</button>
       </div>
     </section>}
     {editing && reviewing && <fieldset disabled={busy} className="allergen-toolbar allergen-review" aria-label="Flagged allergen cells">

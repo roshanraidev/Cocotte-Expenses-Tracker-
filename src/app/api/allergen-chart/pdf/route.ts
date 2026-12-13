@@ -10,7 +10,7 @@ export async function GET() {
   if (!user) return Response.json(null, { status: 401, headers });
   const chart = await publishedChart(user.restaurantId);
   if (!chart?.verifierName || !chart.publishedAt) return Response.json(null, { status: 404, headers });
-  const buffer = await generateAllergenPdf(chart.document, { name: chart.verifierName, publishedAt: chart.publishedAt });
+  const buffer = await generateAllergenPdf(chart.document, { name: chart.verifierName, publishedAt: chart.publishedAt, signature: chart.signature });
   return new Response(new Uint8Array(buffer), { headers: {
     ...headers, 'Content-Type': 'application/pdf',
     'Content-Disposition': `attachment; filename="cocotte-allergen-chart-v${chart.revision}.pdf"`,

@@ -5,6 +5,8 @@ import {
   chartColors, columns, crossContamination, formatChartDate, referenceWidths, type ChartDocument,
 } from './document';
 
+import { formatSigningDate, signatureHeight, signatureWidth, type ChartVerification } from './signature';
+
 const assets = join(process.cwd(), 'public', 'allergen-chart');
 const width = 760.32;
 const x = 40.38;
@@ -12,7 +14,7 @@ const bottom = 540.65;
 const rowHeight = 11.04;
 const headingHeight = 16.92;
 
-export async function generateAllergenPdf(chart: ChartDocument, verification?: { name: string; publishedAt: string }) {
+export async function generateAllergenPdf(chart: ChartDocument, verification?: ChartVerification) {
   const [logo, calibri, italic, bold, regular] = await Promise.all(
     ['cocotte-original.png', 'calibri-bold.ttf', 'calibri-bold-italic.ttf', 'arial-bold.ttf', 'arial-regular.ttf']
       .map(name => readFile(join(assets, name))),
@@ -135,8 +137,27 @@ export async function generateAllergenPdf(chart: ChartDocument, verification?: {
   const signWidth = width - left - index;
   box(signX, y, signWidth, rowHeight * 3);
   text('Head Chef to Sign & Date:', signX + 25, y, signWidth - 25, 16, { font: 'Regular', size: 12.24 });
-  const signature = verification ? `${verification.name} · ${formatChartDate(verification.publishedAt.slice(0, 10))}` : 'Unpublished reference preview';
-  text(signature, signX + 25, y + 15, signWidth - 26, 9, { font: 'Regular', size: 8 });
+  const signature = verification ? `${verification.name} · ${formatSigningDate(verification.publishedAt)}` : 'Unpublished reference preview';
+  const inkWidth = 86;
+  const inkHeight = rowHeight * 3 - 6;
+  text(signature, signX + 25, y + 15, signWidth - 26 - (verification?.signature ? inkWidth + 12 : 0), 9, { font: 'Regular', size: 8 });
+  if (verification?.signature) {
+    const startX = signX + signWidth - inkWidth - 10;
+    const startY = y + 3;
+    const point = ([x, y]: [number, number]): [number, number] => [
+      startX + x / signatureWidth * inkWidth, startY + y / signatureHeight * inkHeight,
+    ];
+    pdf.save().lineWidth(.8).lineCap('round').lineJoin('round').strokeColor('#000000');
+    for (const [first, ...rest] of verification.signature) {
+      if (!rest.length) pdf.circle(...point(first), .4).fill('#000000');
+      else {
+        pdf.moveTo(...point(first));
+        for (const next of rest) pdf.lineTo(...point(next));
+        pdf.stroke();
+      }
+    }
+    pdf.restore();
+  }
   if (chart.chartDate) text('Chart date · ' + formatChartDate(chart.chartDate), signX + 25, y + 24, signWidth - 25, 8, { font: 'Regular', size: 8 });
   pdf.end();
   return output;

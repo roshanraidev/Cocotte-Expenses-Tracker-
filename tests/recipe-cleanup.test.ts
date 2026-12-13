@@ -64,7 +64,7 @@ it('rehearses the pending cleanup against the complete historical schema', async
     ]);
 
     const { rows } = await pg.query<{ tablename: string }>("SELECT tablename FROM pg_tables WHERE schemaname='public'");
-    expect(rows.map(row => row.tablename).sort()).toEqual([...retained, 'RecipeFeedback', 'RecipeFeedbackEvent', 'AllergenChartVersion', 'AllergenChartCategory', 'AllergenChartDish', 'AllergenChartCell', 'AllergenChartChange'].sort());
+    expect(rows.map(row => row.tablename).sort()).toEqual([...retained, 'RecipeFeedback', 'RecipeFeedbackEvent', 'AllergenChartVersion', 'AllergenChefSignature', 'AllergenChartCategory', 'AllergenChartDish', 'AllergenChartCell', 'AllergenChartChange'].sort());
     await pg.exec('UPDATE "Recipe" SET "archivedAt"=NULL WHERE id=\'recipe\'');
     await expect(pg.exec('DELETE FROM "AuditLog" WHERE id=\'audit\'')).rejects.toThrow(/append-only/);
   } finally {

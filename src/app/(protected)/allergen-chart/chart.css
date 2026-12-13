@@ -77,3 +77,10 @@
 .allergen-review legend{padding:0 .3rem;font-weight:600}
 .allergen-review-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.4rem}
 @media print{.allergen-chart-frame{display:none}}
+
+.allergen-signature{position:relative}
+.allergen-published-signature{position:absolute;right:4%;bottom:3px;width:28%;height:75%;color:#000}
+.allergen-history-signature{width:min(100%,200px);height:64px}
+.allergen-signing-controls{display:grid;gap:.5rem;min-width:0}
+.allergen-signing-controls legend{font-weight:600}
+.allergen-signature-pad{display:block;box-sizing:border-box;width:min(100%,320px);aspect-ratio:320/104;border:1px solid #aab7ae;border-radius:4px;background:#fff;color:#000;touch-action:none;user-select:none;cursor:crosshair}

@@ -2,7 +2,9 @@
 
 import { revalidatePath } from 'next/cache';
 import { requirePermission } from '@/lib/auth';
-import { ChartError, importReference, publishChart, saveChartPatch } from '@/lib/allergen-chart/service';
+import { ChartError, importReference, publishChart, saveChartPatch, storeChefSignature } from '@/lib/allergen-chart/service';
+
+import { readSignature } from '@/lib/allergen-chart/signature';
 
 export async function changeAllergenChart(operation: 'import' | 'save' | 'publish', revision: number, document?: unknown, confirmed?: boolean) {
   const actor = await requirePermission('allergens.edit');
@@ -18,8 +20,9 @@ export async function changeAllergenChart(operation: 'import' | 'save' | 'publis
         return { revision: next, error: '' };
       }
       case 'publish':
-        if (confirmed !== true) return { error: 'Confirm the review before publishing.' };
-        next = await publishChart(actor, revision);
+        if (actor.role !== 'SUPER_USER') return { error: 'Only a Super User can sign and publish this chart.' };
+        if (confirmed !== true) return { error: 'Explicitly confirm verification and signing before publishing.' };
+        next = await publishChart(actor, revision, document);
         break;
       default: return { error: 'Unknown chart action.' };
     }
@@ -29,5 +32,19 @@ export async function changeAllergenChart(operation: 'import' | 'save' | 'publis
     if (error instanceof ChartError) return { error: error.message };
     console.error('Allergen chart write failed', error instanceof Error ? error.name : 'unknown');
     return { error: 'The chart could not be saved. Reopen it to check the latest version before retrying.' };
+  }
+}
+
+export async function updateChefSignature(input: unknown) {
+  const actor = await requirePermission('allergens.edit');
+  if (actor.role !== 'SUPER_USER') return { error: 'Only a Super User can manage a signature.' };
+  const strokes = readSignature(input);
+  if (input !== null && !strokes) return { error: 'Draw a handwritten signature before saving it.' };
+  try {
+    await storeChefSignature(actor, strokes);
+    return { error: '' };
+  } catch (error) {
+    console.error('Chef signature update failed', error instanceof Error ? error.name : 'unknown');
+    return { error: 'The saved signature could not be updated. Try again.' };
   }
 }

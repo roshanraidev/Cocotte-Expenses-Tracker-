@@ -2,6 +2,7 @@ import 'server-only';
 import { db } from '@/lib/db';
 import type { Prisma } from '@/generated/prisma/client';
 import { applyDraftPatch, changedCells, columns, documentSchema, draftPatchSchema, emptyCell, makeDraftPatch, uncertainCount, type ChartDocument } from './document';
+import { readSignature, type Signature } from './signature';
 import november from './november-reference.json';
 
 const include = {
@@ -26,7 +27,7 @@ function view(row: VersionRow | null) {
       })),
     })),
   };
-  return { revision: row.revision, document, publishedAt: row.publishedAt?.toISOString() ?? null, verifierName: row.verifierName };
+  return { revision: row.revision, document, publishedAt: row.publishedAt?.toISOString() ?? null, verifierName: row.verifierName, signature: readSignature(row.signature) };
 }
 
 async function latest(tx: Prisma.TransactionClient, restaurantId: string, published = false) {
@@ -89,6 +90,8 @@ async function write(actor: Actor, expected: number, operation: 'import' | 'save
     if (!parsed.success) throw new ChartError('The chart contains invalid or incomplete fields. Review the dish names, values and date.');
     const document = parsed.data;
     const published = operation === 'publish';
+    const signature = published ? readSignature(input) : null;
+    if (published && !signature) throw new ChartError('Draw or select a handwritten signature before publishing.');
     if (published && !document.chartDate) throw new ChartError('Set the chart date before publishing.');
     const unreviewed = published ? uncertainCount(document) : 0;
     if (unreviewed) throw new ChartError(`Review ${unreviewed} flagged cells before publishing.`);
@@ -103,7 +106,7 @@ async function write(actor: Actor, expected: number, operation: 'import' | 'save
       data: { restaurantId: actor.restaurantId, revision: expected + 1, chartDate: document.chartDate,
         editorId: actor.id, editorName: actor.name,
         ...(delta && { baseRevision: expected, draftPatch: delta }),
-        ...(published && { publishedAt: new Date(), verifierId: actor.id, verifierName: actor.name }) },
+        ...(signature && { signature, publishedAt: new Date(), verifierId: actor.id, verifierName: actor.name }) },
       select: { id: true, revision: true },
     });
     if (delta) {
@@ -126,6 +129,24 @@ async function write(actor: Actor, expected: number, operation: 'import' | 'save
 
 export const importReference = (actor: Actor) => write(actor, 0, 'import');
 export const saveChart = (actor: Actor, revision: number, document: unknown) => write(actor, revision, 'save', document);
-export const publishChart = (actor: Actor, revision: number) => write(actor, revision, 'publish');
+export const publishChart = (actor: Actor, revision: number, signature: unknown) => write(actor, revision, 'publish', signature);
+
+export async function savedChefSignature(actor: Actor) {
+  const { id: userId, restaurantId } = actor;
+  const saved = await db().allergenChefSignature.findUnique({ where: { userId_restaurantId: { userId, restaurantId } } });
+  return readSignature(saved?.strokes);
+}
+
+export async function storeChefSignature(actor: Actor, strokes: Signature | null) {
+  const { id: userId, restaurantId } = actor;
+  if (!strokes) {
+    await db().allergenChefSignature.deleteMany({ where: { userId, restaurantId } });
+    return;
+  }
+  await db().allergenChefSignature.upsert({
+    where: { userId_restaurantId: { userId, restaurantId } },
+    create: { userId, restaurantId, strokes }, update: { strokes },
+  });
+}
 
 export const saveChartPatch = (actor: Actor, revision: number, patch: unknown) => write(actor, revision, 'patch', patch);
