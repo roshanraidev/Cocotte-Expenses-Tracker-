@@ -1,0 +1,157 @@
+name: Deploy verified Cocotte Allergen Chart publication workflow
+on:
+  push:
+    branches: [ops/allergen-publication-cutover]
+permissions: {}
+concurrency:
+  group: cocotte-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Verify the backup and deploy the pinned application
+        env:
+          AWS_HOST: ${{ secrets.AWS_HOST }}
+          SSH_KEY: ${{ secrets.AWS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/cocotte-ssh"
+          ssh-keyscan -t ed25519 "$AWS_HOST" > "$RUNNER_TEMP/cocotte-host" 2>/dev/null
+          test "$(ssh-keygen -lf "$RUNNER_TEMP/cocotte-host" | awk '{print $2}' | sort -u)" = 'SHA256:D/0uRfW6LV1J/mVe0rJwIc9ZzRzn3eBzWXKSF74h6C8'
+          ssh -i "$RUNNER_TEMP/cocotte-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/cocotte-host" ubuntu@"$AWS_HOST" bash -se <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          sha=a1ad9fdf3270194196776628795c5716a92411c4
+          oldsha=afe203a7d4d4ebfda48bab982def392dd28af05a
+          backup=/home/ubuntu/.local/state/cocotte/backups/recipe-release.lzBI5TTg
+          release="$(mktemp -d "$HOME/cocotte-recipe-release-${sha:0:12}.XXXXXXXX")"
+          old="$(systemctl show cocotte.service -p WorkingDirectory --value)"
+          test -d "$old"
+          cd "$old"
+          test "$(git rev-parse HEAD)" = "$oldsha"
+          test "$(cat "$backup/release.txt")" = "$oldsha"
+          test -s "$backup/restored-counts.txt"
+          sha256sum --check --status "$backup/production.sha256"
+          git diff --quiet HEAD -- src prisma/migrations package.json package-lock.json next.config.ts
+          test "$(systemctl show cocotte.service -p User --value)" = "$(id -un)"
+          if systemctl show cocotte.service -p ExecStart --value | grep -Fq "$old/"; then
+            echo 'Absolute application path in ExecStart requires operator review.'
+            exit 1
+          fi
+          if systemctl list-timers --all --no-legend | grep -Eiq 'cocotte.*(sales|zonal|histor|backfill|notification)'; then
+            echo 'Unexpected Cocotte timer requires operator review.'
+            exit 1
+          fi
+          for account in ubuntu root; do
+            if ! scheduled="$(sudo -n crontab -u "$account" -l 2>&1)"; then
+              [[ "$scheduled" == *"no crontab"* ]] || { echo 'Unable to inspect production cron.'; exit 1; }
+              scheduled=''
+            fi
+            if grep -Eiq '(worker:sales|scripts/workers/(sales|notifications)|scripts/zonal/|resume-preserved-history)' <<<"$scheduled"; then
+              echo 'Legacy Cocotte cron requires operator review.'
+              exit 1
+            fi
+          done
+          sudo -n nginx -t >"$backup/nginx-check.log" 2>&1
+          git fetch origin "$sha"
+          test "$(git rev-parse FETCH_HEAD)" = "$sha"
+          git diff --quiet "$oldsha" "$sha" -- prisma/schema.prisma prisma/migrations
+          echo 'No Prisma schema or migration changes in this application release.'
+          git worktree add --detach "$release" "$sha"
+          cd "$release"
+          npm ci
+          npm run build:production
+          test "$(git rev-parse HEAD)" = "$sha"
+          if test -f "$old/.env"; then install -m 600 "$old/.env" "$release/.env"; fi
+          audit="$backup/verify-retained.cjs"
+          cat > "$audit" <<'NODE'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const {Client} = require(process.cwd()+'/node_modules/pg');
+          const dotenv = require(process.cwd()+'/node_modules/dotenv');
+          const [pid,path,backup,phase] = process.argv.slice(2);
+          const entry = fs.readFileSync('/proc/'+pid+'/environ','utf8').split('\0').find(x=>x.startsWith('DATABASE_URL='));
+          const url = entry ? entry.slice(13) : dotenv.parse(fs.readFileSync(path+'/.env')).DATABASE_URL;
+          (async () => {
+            const client = new Client({connectionString:url,connectionTimeoutMillis:5000});
+            await client.connect();
+            try {
+              await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+              const report = (await client.query(fs.readFileSync(backup+'/counts.sql','utf8'))).rows[0];
+              if (JSON.stringify(report)!==fs.readFileSync(backup+'/counts.json','utf8')) throw Error('Backup and live row counts differ');
+              const tables = ['Restaurant','Recipe','RecipeType','RecipeComponent','User','RestaurantRecipeLibrary','UserRecipeLibrary','AccessRolePolicy','RecipeFeedback','RecipeFeedbackEvent','AllergenChartVersion','AllergenChartCategory','AllergenChartDish','AllergenChartCell','AllergenChartChange','AllergenChefSignature'];
+              const chart = (await client.query(`SELECT count(*)::int AS versions,
+                max(revision)::int AS "workingRevision", max(revision) FILTER (WHERE "publishedAt" IS NOT NULL)::int AS "publishedRevision"
+                FROM "AllergenChartVersion"`)).rows[0];
+              console.log('Chart versions:', phase, JSON.stringify(chart));
+              const ledger = (await client.query('SELECT migration_name,finished_at,rolled_back_at FROM "_prisma_migrations" ORDER BY started_at')).rows;
+              if (JSON.stringify(ledger)!==JSON.stringify(JSON.parse(fs.readFileSync(backup+'/migration-ledger.json')))) throw Error('Migration ledger changed');
+              const fingerprints = {};
+              for (const table of tables) {
+                const fields = table==='User' ? "to_jsonb(t)-'lastLoginAt'-'updatedAt'" : 'to_jsonb(t)';
+                const sql = 'SELECT ('+fields+')::text AS row FROM "'+table+'" t ORDER BY 1';
+                const hash = crypto.createHash('sha256');
+                for (const row of (await client.query(sql)).rows) hash.update(row.row).update('\n');
+                fingerprints[table] = hash.digest('hex');
+              }
+              if (phase==='before') fs.writeFileSync(backup+'/cutover-integrity.json',JSON.stringify(fingerprints));
+              else if (JSON.stringify(fingerprints)!==fs.readFileSync(backup+'/cutover-integrity.json','utf8')) throw Error('Retained record fingerprint mismatch');
+              await client.query('ROLLBACK');
+              console.log('Retained counts and fingerprints checked:',phase,JSON.stringify(report));
+            } finally {await client.end();}
+          })().catch(error=>{console.error('Retained data verification failed:',error.code||error.name);process.exitCode=1;});
+          NODE
+          run_audit() {
+            local app_dir="$1" phase="$2" pid
+            pid="$(systemctl show cocotte.service -p MainPID --value)"
+            (cd "$app_dir"; node "$audit" "$pid" "$app_dir" "$backup" "$phase")
+          }
+          run_audit "$old" before
+          drop=/etc/systemd/system/cocotte.service.d/95-allergen-publication.conf
+          test ! -e "$drop"
+          sudo -n true
+          rollback() {
+            local status=$?
+            trap - EXIT
+            if ((status!=0)); then
+              echo 'Cutover verification failed. Reverting the application override.'
+              sudo -n rm -f -- "$drop"
+              sudo -n systemctl daemon-reload
+              sudo -n systemctl restart cocotte.service
+              sudo -n systemctl is-active cocotte.service
+            fi
+            exit "$status"
+          }
+          trap rollback EXIT
+          sudo -n install -d -m 755 "$(dirname "$drop")"
+          printf '[Service]\nWorkingDirectory=%s\n' "$release" | sudo -n tee "$drop" >/dev/null
+          sudo -n systemctl daemon-reload
+          sudo -n systemctl restart cocotte.service
+          sudo -n systemctl is-active --quiet cocotte.service
+          for try in {1..20}; do
+            if [[ "$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' https://www.mrcocotte.com/api/allergen-chart/pdf)" == 401 ]]; then
+              break
+            fi
+            test "$try" -lt 20
+            sleep 2
+          done
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' https://www.mrcocotte.com/api/allergen-chart/version)" = 401
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' https://www.mrcocotte.com/api/recipe-feedback)" = 401
+          curl -fsS --max-time 5 https://www.mrcocotte.com/api/health | grep -q '"status":"ok"'
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' https://www.mrcocotte.com/api/zonal/agent/sales)" = 404
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' https://www.mrcocotte.com/dashboard)" = https://www.mrcocotte.com/recipes
+          test "$(systemctl show cocotte.service -p WorkingDirectory --value)" = "$release"
+          run_audit "$release" after
+          sudo -n journalctl -u cocotte.service -n 35 --no-pager > "$backup/allergen-cutover-journal.log"
+          started="$(systemctl show cocotte.service -p ExecMainStartTimestamp --value)"
+          sudo -n journalctl -u cocotte.service --since "$started" -p err --no-pager -o cat > "$backup/allergen-cutover-errors.log"
+          if grep -qv '^-- No entries --$' "$backup/allergen-cutover-errors.log"; then
+            echo 'Systemd journal reports an application error after restart.'
+            exit 1
+          fi
+          systemctl is-active cocotte.service
+          printf 'Verified running release: %s\n' "$sha"
+          REMOTE
