@@ -2,6 +2,7 @@ import { can, type Permission, type PermissionActor } from './permissions';
 
 const sections = [
   { href: '/recipes', label: 'Recipes', icon: 'recipes', permission: 'recipes.view' },
+  { href: '/admin/recipe-feedback', label: 'Recipe Feedback', icon: 'feedback', permission: 'feedback.view' },
   { href: '/admin/users', label: 'User Management', icon: 'users', permission: 'users.view' },
   { href: '/admin/access', label: 'Access Settings', icon: 'access', permission: 'users.permissions' },
   { href: '/settings', label: 'Settings', icon: 'settings', permission: null },

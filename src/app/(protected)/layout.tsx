@@ -6,6 +6,7 @@ import { db } from '@/lib/db';
 import { logout } from '@/app/login/actions';
 import { ApplicationShell } from '@/components/application-shell';
 import './navigation-shell.css';
+import './feedback.css';
 export default async function ProtectedLayout({ children }: { children: React.ReactNode }) {
   const user=await requireUser();const restaurant=await db().restaurant.findUniqueOrThrow({where:{id:user.restaurantId}});
   const brand=<Link href="/recipes" aria-label={restaurant.name+' home'} className="flex items-center gap-3 text-white"><span className="brand-mark"><ChefHat size={25} strokeWidth={1.5}/></span><span className="brand-name">{restaurant.name}<span className="mt-1 block text-[10px] font-medium uppercase tracking-[.22em] text-[#c6b98c]">Recipe Management</span></span></Link>;

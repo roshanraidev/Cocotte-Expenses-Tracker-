@@ -1,0 +1,67 @@
+.recipe-feedback-footer {
+  margin-top: 2rem;
+  padding-top: .625rem;
+  border-top: 1px solid #dce3df;
+  max-width: 43rem;
+  font-size: .875rem;
+  color: #355043;
+}
+
+.feedback-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  font-weight: 600;
+  color: #a0262f;
+}
+
+button.feedback-flag {
+  min-height: 44px;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+.feedback-flag[data-status="IN_REVIEW"] { color: #82530d; }
+.feedback-flag[data-status="RESOLVED"] { color: #216244; }
+
+.feedback-nav-count {
+  margin-left: auto;
+  border-radius: 1rem;
+  background: #a32b36;
+  color: white;
+  font-size: .75rem;
+  padding: .1rem .45rem;
+}
+
+.is-collapsed .feedback-nav-count {
+  position: absolute;
+  right: .125rem;
+  top: .125rem;
+}
+
+.feedback-textarea {
+  display: block;
+  width: 100%;
+  margin-top: .25rem;
+  border: 1px solid #aebcb3;
+  border-radius: .5rem;
+  background: white;
+  padding: .65rem;
+  color: #18382a;
+  font-size: 1rem;
+}
+
+.feedback-textarea:focus-visible {
+  outline: 2px solid #397356;
+  outline-offset: 2px;
+}
+
+.feedback-management { max-width: 54rem; color: #18382a; }
+.feedback-tabs { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; border-bottom: 1px solid #dce3df; margin-bottom: 1rem; }
+.feedback-tabs a { display: inline-flex; align-items: center; min-height: 44px; border-bottom: 2px solid transparent; }
+.feedback-tabs a[aria-current="page"] { border-color: #28543d; font-weight: 600; }
+.feedback-group { background: white; border: 1px solid #dce3df; border-radius: .65rem; padding: 1rem; margin-block: .75rem; }
+.feedback-list-item { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .6rem 1rem; border-top: 1px solid #dce3df; padding-block: .75rem; }
+.feedback-message { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: .25rem; }
+.feedback-list-item > div { flex: 1 1 15rem; min-width: 0; }
+.feedback-own-list li { border-top: 1px solid #dce3df; padding-block: .5rem; }

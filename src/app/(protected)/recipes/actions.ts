@@ -1,6 +1,7 @@
 'use server';
 import { randomUUID } from 'crypto';
 import { revalidatePath } from 'next/cache';
+import { feedbackEditorReturn } from '@/lib/recipe-feedback';
 import { redirect } from 'next/navigation';
 import { Prisma } from '@/generated/prisma/client';
 import { db } from '@/lib/db';
@@ -51,7 +52,9 @@ export async function saveRecipe(form:FormData){
    await replaceComponents(tx,user.restaurantId,savedId,componentIds);
   }
  });
- revalidatePath('/recipes', 'layout'); redirect('/recipes');
+ const feedback=form.get('feedback');
+ const returnTo=id&&feedback?await feedbackEditorReturn(user,id,feedback):null;
+ revalidatePath('/recipes', 'layout'); redirect(returnTo??'/recipes');
 }
 // Keep the existing Delete action contract, but make permanent deletion impossible here.
 export async function deleteRecipe(form:FormData){

@@ -4,18 +4,18 @@ import { ArrowLeft, ArrowUpRight } from 'lucide-react';
 import { requirePermission } from '@/lib/auth';
 import { can } from '@/lib/permissions';
 import { recipeComponents } from '@/lib/recipe-features';
-import { recipe } from '@/lib/recipes';
+import { canViewHiddenRecipes, recipe } from '@/lib/recipes';
 import RecipeActionForm from '../action-form';
 import { restoreRecipeFormAction } from '../actions';
 import ComponentDetails from '../component-details';
 import MethodPresentation from '../method-presentation';
+import { FeedbackFooter } from './feedback-footer';
 import { recipeDetailMethod, recipeDetailText } from '../recipe-detail-values';
 
 export default async function RecipePage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('recipes.view');
   const { id } = await params;
-  const canViewHidden = can(user, 'recipes.edit') || can(user, 'recipes.create') ||
-    can(user, 'recipes.archive') || can(user, 'recipes.restore');
+  const canViewHidden = canViewHiddenRecipes(user);
   const r = await recipe(user.restaurantId, id, canViewHidden);
   if (!r) notFound();
 
@@ -124,6 +124,7 @@ export default async function RecipePage({ params }: { params: Promise<{ id: str
           )}
         </div>
       )}
+      <FeedbackFooter key={r.id} recipeId={r.id} />
     </article>
   );
 }

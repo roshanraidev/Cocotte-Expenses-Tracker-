@@ -88,7 +88,7 @@ try {
   await screen(page, 'desktop-login');
   await signIn(page, 'chef@example.test');
   await expect(page.getByRole('navigation', { name: 'Main navigation' }).locator('a')).toHaveText([
-    'RecipesRecipes', 'User ManagementUser Management', 'Access SettingsAccess Settings', 'SettingsSettings',
+    'RecipesRecipes', 'Recipe FeedbackRecipe Feedback', 'User ManagementUser Management', 'Access SettingsAccess Settings', 'SettingsSettings',
   ]);
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Save as restaurant default' }).click();
@@ -213,6 +213,129 @@ try {
     assert.equal(old.status(), 307);
     assert.equal(old.headers().location, '/recipes');
   }
+  const feedbackPage = '/admin/recipe-feedback';
+  const recipePath = '/recipes/dressing';
+  const feedbackApi = '/api/recipe-feedback?recipe=dressing';
+  const message = 'The vinegar quantity should be 175 ml.';
+  const resolution = 'Checked the preparation and corrected the vinegar quantity.';
+  await staff.goto(base + feedbackPage);
+  await expect(staff).toHaveURL(base + '/access-denied');
+  assert.equal((await viewer.request.get(base + '/api/recipe-feedback')).status(), 403);
+  assert.equal((await viewer.request.get(base + '/api/recipe-feedback?recipe=hidden')).status(), 404);
+  await staff.goto(base + recipePath);
+  const footer = staff.locator('.recipe-feedback-footer');
+  assert.equal(await staff.locator('.recipe-sheet').evaluate(el => el.lastElementChild?.className), 'recipe-feedback-footer');
+  await footer.getByRole('button', { name: 'Report issue' }).scrollIntoViewIfNeeded();
+  await screen(staff, 'desktop-report-issue');
+  await footer.getByRole('button', { name: 'Report issue' }).click();
+  await footer.getByLabel('Describe the recipe issue').fill(message);
+  await footer.getByRole('button', { name: 'Send report' }).click();
+  await expect(footer.getByRole('status')).toContainText('Your report was sent');
+  await expect(footer.getByRole('button', { name: 'Issue reported' })).toBeVisible();
+  const feedback = await prisma.recipeFeedback.findFirstOrThrow({ where: { recipeId: 'dressing' } });
+  assert.equal(feedback.authorId, 'viewer');
+  assert.equal(feedback.recipeName, 'Classic Champagne Vinaigrette');
+  assert.equal(feedback.message, message);
+
+  const { submitFeedback, reviewFeedback } = await import('../src/lib/recipe-feedback');
+  process.env.DATABASE_URL = url;
+  const actor = { id: 'viewer', name: 'Jamie Cook', restaurantId: 'restaurant', role: 'CHEF' as const };
+  const double = { recipeId: 'dressing', message, requestId: crypto.randomUUID() };
+  const retries = await Promise.all([submitFeedback(actor, { ...double, requestId: crypto.randomUUID() }), submitFeedback(actor, { ...double, requestId: crypto.randomUUID() })]);
+  assert.deepEqual(retries, [feedback.id, feedback.id]);
+  await assert.rejects(reviewFeedback(actor, { id: feedback.id, revision: 0, status: 'IN_REVIEW' }), /cannot manage/);
+  await assert.rejects(reviewFeedback({ ...actor, restaurantId: 'other', role: 'SUPER_USER' }, { id: feedback.id, revision: 0, status: 'IN_REVIEW' }), /changed/);
+  await assert.rejects(submitFeedback(actor, { ...double, recipeId: 'hidden', requestId: crypto.randomUUID() }), /no longer available/);
+
+  await page.goto(base + feedbackPage);
+  await expect(page.locator('.desktop-sidebar .feedback-nav-count')).toHaveText('1');
+  await expect(page.getByText(message)).toBeVisible();
+  await screen(page, 'desktop-feedback-queue');
+  await page.getByRole('link', { name: 'Review recipe' }).click();
+  await page.getByRole('button', { name: 'Mark under review' }).click();
+  await expect(page.getByRole('button', { name: 'Verify and resolve' })).toBeVisible();
+  await staff.bringToFront();
+  await expect(footer.getByRole('button', { name: 'Under review' })).toBeVisible({ timeout: 13_000 });
+  await page.bringToFront();
+  await page.getByRole('link', { name: 'Edit recipe' }).click();
+  await page.getByLabel('Ingredients').fill('Champagne vinegar | 175 | ml');
+  await page.getByRole('button', { name: 'Save recipe' }).click();
+  await expect(page).toHaveURL(base + feedbackPage + '/' + feedback.id);
+  assert.equal((await prisma.recipeFeedback.findUniqueOrThrow({ where: { id: feedback.id } })).status, 'IN_REVIEW');
+
+  const otherChefContext = await browser.newContext({ ...devices['iPhone 15'], reducedMotion: 'reduce' });
+  const otherChef = await otherChefContext.newPage();
+  await signIn(otherChef, 'sam@example.test', replacement);
+  await otherChef.goto(base + recipePath);
+  const mobile = otherChef.locator('.recipe-feedback-footer');
+  await mobile.getByRole('button', { name: 'Under review' }).click();
+  await expect(mobile.getByText(message)).toHaveCount(0);
+  await mobile.getByLabel('Describe the recipe issue').fill('Please add an emulsification temperature.');
+  await mobile.getByRole('button', { name: 'Send report' }).click();
+  await expect(mobile.getByRole('button', { name: 'Issue reported' })).toBeVisible();
+  await page.bringToFront();
+  await page.getByLabel('Resolution message').fill(resolution);
+  await page.getByRole('button', { name: 'Verify and resolve' }).click();
+  await expect(page.getByRole('button', { name: 'Reopen report' })).toBeVisible();
+  await staff.bringToFront();
+  await expect(footer.getByRole('button', { name: 'Issue reported' })).toBeVisible({ timeout: 13_000 });
+  await footer.getByRole('button', { name: 'Issue reported' }).click();
+  await expect(footer.getByText(resolution, { exact: false })).toBeVisible();
+  await expect(footer.getByText('Please add an emulsification temperature.')).toHaveCount(0);
+
+  await page.bringToFront();
+  const second = await prisma.recipeFeedback.findFirstOrThrow({ where: { recipeId: 'dressing', status: 'OPEN' } });
+  await page.goto(base + feedbackPage + '/' + second.id);
+  await page.getByRole('button', { name: 'Mark under review' }).click();
+  await page.getByLabel('Resolution message').fill('Verified the temperature with the kitchen team.');
+  await page.getByRole('button', { name: 'Verify and resolve' }).click();
+  await expect(page.getByRole('button', { name: 'Reopen report' })).toBeVisible();
+  await screen(page, 'desktop-feedback-resolved');
+  await otherChef.bringToFront();
+  await expect(mobile.getByRole('button', { name: 'Verified and resolved' })).toBeVisible({ timeout: 13_000 });
+  await mobile.getByRole('button', { name: 'Verified and resolved' }).scrollIntoViewIfNeeded();
+  await screen(otherChef, 'mobile-feedback-verified');
+  await mobile.getByRole('button', { name: 'Verified and resolved' }).click();
+  await mobile.getByLabel('Describe the recipe issue').fill('Can we specify the yield?');
+  await mobile.getByRole('button', { name: 'Send report' }).scrollIntoViewIfNeeded();
+  await screen(otherChef, 'mobile-feedback-form');
+  await mobile.getByRole('button', { name: 'Send report' }).click();
+  await expect(mobile.getByRole('button', { name: 'Issue reported' })).toBeVisible();
+  await mobile.getByRole('button', { name: 'Issue reported' }).scrollIntoViewIfNeeded();
+  await screen(otherChef, 'mobile-issue-reported');
+  await otherChefContext.close();
+
+  await page.bringToFront();
+  await page.getByRole('button', { name: 'Reopen report' }).click();
+  await expect(page.getByRole('button', { name: 'Mark under review' })).toBeVisible();
+  await expect(page.getByText('Verified the temperature with the kitchen team.')).toBeVisible();
+  assert.deepEqual((await prisma.recipeFeedbackEvent.findMany({
+    where: { feedbackId: second.id }, orderBy: { revision: 'asc' },
+  })).map(event => event.toStatus), ['IN_REVIEW', 'RESOLVED', 'OPEN']);
+  const persisted = await browser.newContext({ reducedMotion: 'reduce' });
+  const persistedPage = await persisted.newPage();
+  await signIn(persistedPage, 'sam@example.test', replacement);
+  await persistedPage.goto(base + recipePath);
+  await expect(persistedPage.getByRole('button', { name: 'Issue reported' })).toBeVisible();
+  await persisted.close();
+  const ownResponse = await viewer.request.get(base + feedbackApi);
+  assert.match(ownResponse.headers()['cache-control'], /no-store/);
+  assert.deepEqual((await ownResponse.json()).own.map((row: { message: string }) => row.message), [message]);
+
+  const freshRequest = { recipeId: 'stock', message: 'Check the stock yield.', requestId: crypto.randomUUID() };
+  const [firstInsert, replay] = await Promise.all([submitFeedback(actor, freshRequest), submitFeedback(actor, freshRequest)]);
+  assert.equal(firstInsert, replay);
+  assert.equal(await prisma.recipeFeedback.count({ where: { recipeId: 'stock' } }), 1);
+  const concurrentReview = { id: firstInsert, revision: 0, status: 'IN_REVIEW' };
+  const reviewer = { id: 'chef', name: 'Alex Chef', restaurantId: 'restaurant', role: 'SUPER_USER' as const };
+  const results = await Promise.allSettled([reviewFeedback(reviewer, concurrentReview), reviewFeedback(reviewer, concurrentReview)]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(await prisma.recipeFeedbackEvent.count({ where: { feedbackId: firstInsert } }), 1);
+  await assert.rejects(submitFeedback(actor, { ...freshRequest, message: ' '.repeat(10) }), /1,500/);
+  await prisma.recipe.update({ where: { id: 'stock' }, data: { archivedAt: new Date() } });
+  assert.equal((await prisma.recipeFeedback.findUniqueOrThrow({ where: { id: firstInsert } })).status, 'IN_REVIEW');
+  const archivedResponse = await viewer.request.get(base + '/api/recipe-feedback?recipe=stock');
+  assert.equal((await archivedResponse.json()).status, 'IN_REVIEW');
   const manifest = await (await viewer.request.get(base + '/manifest.webmanifest')).json();
   assert.equal(manifest.start_url, '/recipes');
   assert.equal(manifest.display, 'standalone');
@@ -237,7 +360,13 @@ try {
   const installedPage = await standalone.newPage();
   await signIn(installedPage, 'viewer@example.test');
   await installedPage.goto(base + manifest.start_url);
-  await expect(installedPage.getByRole('link', { name: 'Classic Champagne Vinaigrette' })).toBeVisible();
+  await installedPage.getByRole('link', { name: 'Classic Champagne Vinaigrette' }).click();
+  const installedFooter = installedPage.locator('.recipe-feedback-footer');
+  await installedFooter.getByRole('button', { name: 'Issue reported' }).click();
+  await expect(installedFooter.getByText(resolution, { exact: false })).toBeVisible();
+  await installedFooter.getByLabel('Describe the recipe issue').fill('Confirm the storage instructions.');
+  await installedFooter.getByRole('button', { name: 'Send report' }).click();
+  await expect(installedFooter.getByRole('status')).toContainText('Your report was sent');
   await installedPage.goto(base + '/settings');
   await expect(installedPage.getByText('Cocotte is installed on this device.')).toBeVisible();
   await standalone.close();
@@ -252,13 +381,17 @@ try {
   await signIn(await afterCleanup.newPage(), 'sam@example.test', replacement);
   await afterCleanup.close();
   assert.deepEqual(errors, []);
-  console.log('PASS: recipe lifecycle, desktop and emulated mobile photo uploads, account lifecycle and reset, role settings, isolation, manifest and simulated standalone launch, cache headers, retired routes, logout and native PostgreSQL cleanup rehearsal.');
+  console.log('PASS: recipe feedback workflow and recipe lifecycle, desktop and emulated mobile photo uploads, account lifecycle and reset, role settings, isolation, manifest and simulated standalone launch, cache headers, retired routes, logout and native PostgreSQL cleanup rehearsal.');
   console.log('Screenshots: ' + review);
 } finally {
   await safari?.close();
   await browser?.close();
   app?.kill('SIGTERM');
   await prisma.$disconnect();
+  if (process.env.DATABASE_URL === url) {
+    const { db } = await import('../src/lib/db');
+    await db().$disconnect();
+  }
   await pool.end();
   if (started) await exec('pg_ctl', ['-D', cluster, '-m', 'fast', '-w', 'stop']);
   await rm(root, { recursive: true, force: true });

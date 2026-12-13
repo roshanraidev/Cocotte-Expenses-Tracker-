@@ -2,13 +2,13 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { BookOpen, Users, ShieldCheck, Settings2 } from 'lucide-react';
+import { BookOpen, Users, ShieldCheck, Settings2, Flag } from 'lucide-react';
 import { navigationActive, navigationItems } from '@/lib/navigation';
 import type { PermissionActor } from '@/lib/permissions';
 
-export const navigationIcons = { recipes: BookOpen, users: Users, access: ShieldCheck, settings: Settings2 };
+export const navigationIcons = { recipes: BookOpen, feedback: Flag, users: Users, access: ShieldCheck, settings: Settings2 };
 
-export function Navigation({ actor }: { actor: PermissionActor }) {
+export function Navigation({ actor, feedbackCount }: { actor: PermissionActor; feedbackCount?: number }) {
   const pathname = usePathname();
   return <nav aria-label="Main navigation" className="space-y-1">
     {navigationItems(actor).map(({ href, label, icon }) => {
@@ -17,6 +17,7 @@ export function Navigation({ actor }: { actor: PermissionActor }) {
       return <Link key={href} href={href} title={label} aria-current={active ? 'page' : undefined} className={`nav-item ${active ? 'nav-active' : ''}`}>
         <Icon size={19} strokeWidth={1.6}/>
         <span className="nav-label">{label}</span>
+        {icon === 'feedback' && !!feedbackCount && <span className="feedback-nav-count" aria-label={feedbackCount + ' unresolved reports'}>{feedbackCount}</span>}
         <span className="rail-tooltip" aria-hidden="true">{label}</span>
       </Link>;
     })}

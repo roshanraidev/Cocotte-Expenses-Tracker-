@@ -1,6 +1,11 @@
 import 'server-only';
 import { Prisma } from '@/generated/prisma/client';
 import { db } from '@/lib/db';
+import { can, type PermissionActor } from './permissions';
+
+export function canViewHiddenRecipes(user: PermissionActor) {
+ return can(user, 'recipes.edit') || can(user, 'recipes.create') || can(user, 'recipes.archive') || can(user, 'recipes.restore');
+}
 
 export type RecipeTypeRow={id:string;name:string;visible:boolean;sortOrder:number;recipeCount:number};
 export type Ingredient={name:string;quantity:string;unit:string};

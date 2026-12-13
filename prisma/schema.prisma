@@ -54,7 +54,10 @@ model User {
   sessions            Session[]
   auditLogs           AuditLog[]
 
-  recipeLibrary UserRecipeLibrary?
+  recipeLibrary     UserRecipeLibrary?
+  submittedFeedback RecipeFeedback[]      @relation("FeedbackAuthor")
+  reviewedFeedback  RecipeFeedback[]      @relation("FeedbackReviewer")
+  feedbackEvents    RecipeFeedbackEvent[]
 
   @@unique([id, restaurantId])
   @@index([restaurantId, active])
@@ -133,6 +136,7 @@ model Recipe {
   updatedAt     DateTime          @updatedAt
   components    RecipeComponent[] @relation("RecipeComponents")
   usedIn        RecipeComponent[] @relation("ComponentRecipes")
+  feedback      RecipeFeedback[]
 
   @@unique([id, restaurantId])
   @@unique([restaurantId, typeId, name])
@@ -196,4 +200,54 @@ model UserRecipeLibrary {
 
   @@unique([userId, restaurantId])
   @@index([restaurantId])
+}
+
+enum RecipeFeedbackStatus {
+  OPEN
+  IN_REVIEW
+  RESOLVED
+}
+
+model RecipeFeedback {
+  id           String                @id @default(uuid())
+  restaurantId String
+  recipeId     String
+  recipe       Recipe                @relation(fields: [recipeId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  recipeName   String
+  authorId     String
+  author       User                  @relation("FeedbackAuthor", fields: [authorId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  authorName   String
+  requestId    String
+  message      String
+  status       RecipeFeedbackStatus  @default(OPEN)
+  submittedAt  DateTime              @default(now())
+  reviewerId   String?
+  reviewer     User?                 @relation("FeedbackReviewer", fields: [reviewerId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  resolution   String?
+  resolvedAt   DateTime?
+  revision     Int                   @default(0)
+  history      RecipeFeedbackEvent[]
+
+  @@unique([id, restaurantId])
+  @@unique([restaurantId, recipeId, authorId, requestId])
+  @@index([restaurantId, status, submittedAt])
+  @@index([restaurantId, recipeId, status])
+  @@index([restaurantId, recipeId, authorId, submittedAt])
+}
+
+model RecipeFeedbackEvent {
+  id           String               @id @default(uuid())
+  restaurantId String
+  feedbackId   String
+  feedback     RecipeFeedback       @relation(fields: [feedbackId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  actorId      String
+  actor        User                 @relation(fields: [actorId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  actorName    String
+  fromStatus   RecipeFeedbackStatus
+  toStatus     RecipeFeedbackStatus
+  message      String?
+  createdAt    DateTime             @default(now())
+  revision     Int
+
+  @@unique([feedbackId, revision])
 }

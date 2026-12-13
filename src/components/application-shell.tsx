@@ -6,7 +6,8 @@ import {useEffect,useRef,useState,useSyncExternalStore,type ReactNode} from 'rea
 import {ChefHat,PanelLeftClose,PanelLeftOpen,UserRound,X} from 'lucide-react';
 import {Navigation,navigationIcons} from './navigation';
 import {navigationActive,navigationItems} from '@/lib/navigation';
-import type {Permission} from '@/lib/permissions';
+import {can,type Permission} from '@/lib/permissions';
+import {useFeedbackRefresh} from './use-feedback-refresh';
 const preference='cocotte.sidebar.collapsed';
 function snapshot(){try{return localStorage.getItem(preference)==='true';}catch{return false;}}
 function subscribe(callback:()=>void){window.addEventListener('storage',callback);window.addEventListener('cocotte-sidebar',callback);return()=>{window.removeEventListener('storage',callback);window.removeEventListener('cocotte-sidebar',callback);};}
@@ -59,7 +60,8 @@ export function ApplicationShell({children,brand,account,admin,permissions}:{chi
  },[]);
  useEffect(()=>{const query=matchMedia('(min-width:768px)');const close=()=>{if(query.matches)sheet.current?.close();};query.addEventListener('change',close);return()=>query.removeEventListener('change',close);},[]);
  function toggle(){try{localStorage.setItem(preference,String(!collapsed));window.dispatchEvent(new Event('cocotte-sidebar'));}catch{/* Storage may be unavailable in private browsing. */}}
- const nav=<Navigation actor={actor}/>;
+ const feedback=useFeedbackRefresh<{count:number}>(can(actor,'feedback.view')?'/api/recipe-feedback':null);
+ const nav=<Navigation actor={actor} feedbackCount={feedback?.count}/>;
  return <div ref={shell} className={`app-shell adaptive-shell ${collapsed?'is-collapsed':''}`}>
   <a href="#main-content" className="shell-skip">Skip to content</a>
   <header className="application-header" aria-label="Application header">

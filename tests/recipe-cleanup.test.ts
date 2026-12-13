@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readdirSync, readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
+const feedbackMigration = '20261213000100_recipe_feedback';
 const plan = readFileSync('docs/recipe-only-cleanup.pending.sql', 'utf8');
 const retained = [
   'Restaurant', 'User', 'Session', 'LoginThrottle', 'AuditLog',
@@ -13,7 +14,7 @@ it('rehearses the pending cleanup against the complete historical schema', async
   const pg = new PGlite();
   try {
     for (const migration of readdirSync('prisma/migrations', { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()) {
-      await pg.exec(readFileSync(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
+      if (migration !== feedbackMigration) await pg.exec(readFileSync(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
     }
 
     await pg.exec(`
@@ -51,6 +52,8 @@ it('rehearses the pending cleanup against the complete historical schema', async
     }
 
     const before = await snapshot();
+    await pg.exec(readFileSync(`prisma/migrations/${feedbackMigration}/migration.sql`, 'utf8'));
+    expect(await snapshot()).toEqual(before);
     await pg.exec(plan);
     expect(await snapshot()).toEqual(before);
     expect((await pg.query('SELECT "permissionOverrides" FROM "User"')).rows).toEqual([
@@ -61,7 +64,7 @@ it('rehearses the pending cleanup against the complete historical schema', async
     ]);
 
     const { rows } = await pg.query<{ tablename: string }>("SELECT tablename FROM pg_tables WHERE schemaname='public'");
-    expect(rows.map(row => row.tablename).sort()).toEqual([...retained].sort());
+    expect(rows.map(row => row.tablename).sort()).toEqual([...retained, 'RecipeFeedback', 'RecipeFeedbackEvent'].sort());
     await pg.exec('UPDATE "Recipe" SET "archivedAt"=NULL WHERE id=\'recipe\'');
     await expect(pg.exec('DELETE FROM "AuditLog" WHERE id=\'audit\'')).rejects.toThrow(/append-only/);
   } finally {

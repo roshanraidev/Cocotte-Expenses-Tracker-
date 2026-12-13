@@ -1,6 +1,7 @@
 /** Public permission names only. Authorization always uses the authenticated server actor. */
 export const PERMISSION_MODULES=[
  {name:'Recipes',actions:[['recipes.view','View'],['recipes.create','Create'],['recipes.edit','Edit recipes & categories'],['recipes.archive','Archive'],['recipes.restore','Restore']]},
+ {name:'Recipe Feedback',actions:[['feedback.view','Manage recipe feedback']]},
  {name:'User Management',actions:[['users.view','View'],['users.create','Create'],['users.edit','Edit profile & roles'],['users.deactivate','Activate / deactivate'],['users.permissions','Manage permissions'],['users.reset','Issue password reset']]},
 ] as const;
 export type Permission=typeof PERMISSION_MODULES[number]['actions'][number][0];
@@ -11,7 +12,7 @@ export type Overrides=Partial<Record<Permission,boolean>>;
 export const LEGACY_CHEF: Permission[] = ['recipes.view'];
 export const DEFAULT_PERMISSIONS: Record<AccessRole, readonly Permission[]> = {
   SUPER_USER: ALL_PERMISSIONS,
-  ADMINISTRATOR: ALL_PERMISSIONS.filter(p => !p.startsWith('users.')),
+  ADMINISTRATOR: ALL_PERMISSIONS.filter(p => !p.startsWith('users.') && p !== 'feedback.view'),
   MANAGER: ['recipes.view', 'recipes.create', 'recipes.edit'],
   HEAD_CHEF: ['recipes.view', 'recipes.create', 'recipes.edit'],
   SOUS_CHEF: LEGACY_CHEF,
