@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { requirePermission } from '@/lib/auth';
-import { ChartError, importReference, publishChart, saveChart } from '@/lib/allergen-chart/service';
+import { ChartError, importReference, publishChart, saveChartPatch } from '@/lib/allergen-chart/service';
 
 export async function changeAllergenChart(operation: 'import' | 'save' | 'publish', revision: number, document?: unknown, confirmed?: boolean) {
   const actor = await requirePermission('allergens.edit');
@@ -11,7 +11,12 @@ export async function changeAllergenChart(operation: 'import' | 'save' | 'publis
     let next: number;
     switch (operation) {
       case 'import': next = await importReference(actor); break;
-      case 'save': next = await saveChart(actor, revision, document); break;
+      case 'save': {
+        const started = performance.now();
+        next = await saveChartPatch(actor, revision, document);
+        console.info('Allergen draft save', { durationMs: Math.round(performance.now() - started) });
+        return { revision: next, error: '' };
+      }
       case 'publish':
         if (confirmed !== true) return { error: 'Confirm the review before publishing.' };
         next = await publishChart(actor, revision);

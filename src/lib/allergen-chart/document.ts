@@ -17,9 +17,17 @@ const cell = z.object({
   removable: z.boolean(),
   uncertain: z.boolean(),
 });
-const dish = z.object({ id, name: label, archived: z.boolean(), underlined: z.boolean(), cells: z.array(cell).length(columns.length) });
+const dishInfo = z.object({ id, name: label, archived: z.boolean(), underlined: z.boolean() });
+const dish = dishInfo.extend({ cells: z.array(cell).length(columns.length) });
+const chartDate = z.union([z.literal(''), z.iso.date()]);
+const structureSchema = z.array(z.object({ id, name: label, dishes: z.array(dishInfo).max(160) })).min(1).max(24);
+export const draftPatchSchema = z.object({
+  chartDate: chartDate.optional(),
+  structure: structureSchema.optional(),
+  cells: z.array(z.object({ dishId: id, column: z.number().int().min(0).max(13), cell })).max(5600),
+});
 export const documentSchema = z.object({
-  chartDate: z.union([z.literal(''), z.iso.date()]),
+  chartDate,
   categories: z.array(z.object({ id, name: label, dishes: z.array(dish).max(160) })).min(1).max(24),
 }).refine(document => {
   const categoryIds = document.categories.map(category => category.id);
@@ -56,4 +64,49 @@ export function uncertainCount(document: ChartDocument) {
 
 export function formatChartDate(date: string) {
   return date ? date.split('-').reverse().join('/') : '';
+}
+
+
+export type DraftPatch = z.infer<typeof draftPatchSchema>;
+
+function structure(document: ChartDocument) {
+  return document.categories.map(category => ({
+    id: category.id, name: category.name,
+    dishes: category.dishes.map(dish => ({ id: dish.id, name: dish.name, archived: dish.archived, underlined: dish.underlined })),
+  }));
+}
+
+export function makeDraftPatch(before: ChartDocument, after: ChartDocument): DraftPatch {
+  const oldRows = new Map(before.categories.flatMap(category => category.dishes).map(row => [row.id, row]));
+  const nextStructure = structure(after);
+  return {
+    ...(before.chartDate !== after.chartDate && { chartDate: after.chartDate }),
+    ...(JSON.stringify(structure(before)) !== JSON.stringify(nextStructure) && { structure: nextStructure }),
+    cells: after.categories.flatMap(category => category.dishes.flatMap(row => row.cells.flatMap((value, column) => {
+      const old = oldRows.get(row.id)?.cells[column] ?? emptyCell;
+      return old.value === value.value && old.removable === value.removable && old.uncertain === value.uncertain
+        ? [] : [{ dishId: row.id, column, cell: value }];
+    }))),
+  };
+}
+
+export function applyDraftPatch(document: ChartDocument, patch: DraftPatch): ChartDocument {
+  const prior = new Map(document.categories.flatMap(category => category.dishes).map(row => [row.id, row.cells]));
+  const edits = new Map<string, Map<number, ChartCell>>();
+  for (const change of patch.cells) {
+    const fields = edits.get(change.dishId) ?? new Map<number, ChartCell>();
+    if (fields.has(change.column)) throw new Error('Duplicate cell change.');
+    fields.set(change.column, change.cell);
+    edits.set(change.dishId, fields);
+  }
+  const categories = (patch.structure ?? document.categories).map(category => ({
+    ...category, dishes: category.dishes.map(row => {
+      const changes = edits.get(row.id);
+      edits.delete(row.id);
+      const existing = prior.get(row.id);
+      return { ...row, cells: changes || !existing ? columns.map((_, index) => changes?.get(index) ?? existing?.[index] ?? emptyCell) : existing };
+    }),
+  }));
+  if (edits.size) throw new Error('Cell change references an unavailable dish.');
+  return { chartDate: patch.chartDate ?? document.chartDate, categories };
 }

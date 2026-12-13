@@ -273,6 +273,11 @@ model AllergenChartVersion {
   categories   AllergenChartCategory[]
   changes      AllergenChartChange[]
 
+  baseRevision Int?
+  draftPatch   Json?
+  base         AllergenChartVersion?  @relation("AllergenDraftBase", fields: [restaurantId, baseRevision], references: [restaurantId, revision], onDelete: Restrict)
+  children     AllergenChartVersion[] @relation("AllergenDraftBase")
+
   @@unique([restaurantId, revision])
   @@index([restaurantId, publishedAt])
 }

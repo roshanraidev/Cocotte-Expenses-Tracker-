@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { columns, crossContamination, formatChartDate, referenceWidths, type ChartDocument } from '@/lib/allergen-chart/document';
@@ -9,7 +10,7 @@ type Editor = {
   cell: (dish: Category['dishes'][number], column: number) => ReactNode;
 };
 
-export function ChartTable({ chart, verified, editor }: {
+export const ChartTable = memo(function ChartTable({ chart, verified, editor }: {
   chart: ChartDocument;
   verified?: { name: string; publishedAt: string };
   editor?: Editor;
@@ -55,4 +56,4 @@ export function ChartTable({ chart, verified, editor }: {
       </div>
     </div>
   </div>;
-}
+});

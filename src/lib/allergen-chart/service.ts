@@ -1,7 +1,7 @@
 import 'server-only';
 import { db } from '@/lib/db';
 import type { Prisma } from '@/generated/prisma/client';
-import { changedCells, columns, documentSchema, emptyCell, uncertainCount, type ChartDocument } from './document';
+import { applyDraftPatch, changedCells, columns, documentSchema, draftPatchSchema, emptyCell, makeDraftPatch, uncertainCount, type ChartDocument } from './document';
 import november from './november-reference.json';
 
 const include = {
@@ -29,19 +29,34 @@ function view(row: VersionRow | null) {
   return { revision: row.revision, document, publishedAt: row.publishedAt?.toISOString() ?? null, verifierName: row.verifierName };
 }
 
-function latest(tx: Prisma.TransactionClient, restaurantId: string, published = false) {
-  return tx.allergenChartVersion.findFirst({
+async function latest(tx: Prisma.TransactionClient, restaurantId: string, published = false) {
+  const row = await tx.allergenChartVersion.findFirst({
     where: { restaurantId, ...(published && { publishedAt: { not: null } }) },
     orderBy: { revision: 'desc' }, include,
   });
+  if (!row || row.baseRevision === null) return view(row);
+  const chain = await tx.$queryRaw<{ id: string; draftPatch: unknown }[]>`
+    WITH RECURSIVE versions AS (
+      SELECT id, revision, "baseRevision", "draftPatch"
+      FROM "AllergenChartVersion" WHERE "restaurantId" = ${restaurantId} AND revision = ${row.revision}
+      UNION ALL
+      SELECT parent.id, parent.revision, parent."baseRevision", parent."draftPatch"
+      FROM "AllergenChartVersion" parent JOIN versions child ON parent.revision = child."baseRevision"
+      WHERE parent."restaurantId" = ${restaurantId}
+    )
+    SELECT id, "draftPatch" FROM versions ORDER BY revision
+  `;
+  const base = await tx.allergenChartVersion.findUniqueOrThrow({ where: { id: chain[0].id }, include });
+  const document = chain.slice(1).reduce((chart, revision) => applyDraftPatch(chart, draftPatchSchema.parse(revision.draftPatch)), view(base)!.document);
+  return { ...view(row)!, document };
 }
 
 export async function publishedChart(restaurantId: string) {
-  return view(await latest(db(), restaurantId, true));
+  return latest(db(), restaurantId, true);
 }
 
 export async function workingChart(restaurantId: string) {
-  return view(await latest(db(), restaurantId));
+  return latest(db(), restaurantId);
 }
 
 export async function chartHistory(restaurantId: string) {
@@ -52,32 +67,49 @@ export async function chartHistory(restaurantId: string) {
 
 export class ChartError extends Error {}
 
-async function write(actor: Actor, expected: number, operation: 'import' | 'save' | 'publish', input?: unknown) {
+async function write(actor: Actor, expected: number, operation: 'import' | 'save' | 'patch' | 'publish', input?: unknown) {
   return db().$transaction(async tx => {
     const lock = `allergen-chart:${actor.restaurantId}`;
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${lock}, 0))`;
-    const current = view(await latest(tx, actor.restaurantId));
+    const current = await latest(tx, actor.restaurantId);
     if ((current?.revision ?? 0) !== expected) throw new ChartError('The chart changed in another window. Reopen the draft before continuing.');
     if (operation === 'import' && current) throw new ChartError('This chart already has a draft.');
     if (operation === 'publish' && (!current || current.publishedAt)) throw new ChartError('Save a draft before publishing.');
-    const parsed = documentSchema.safeParse(operation === 'import' ? november : operation === 'publish' ? current?.document : input);
+    let submitted = operation === 'import' ? november : operation === 'publish' ? current?.document : input;
+    if (operation === 'patch') {
+      const patch = draftPatchSchema.safeParse(input);
+      if (!patch.success || !current) throw new ChartError('The changes could not be applied to this draft.');
+      try {
+        submitted = applyDraftPatch(current.document, patch.data);
+      } catch {
+        throw new ChartError('The changes could not be applied to this draft.');
+      }
+    }
+    const parsed = documentSchema.safeParse(submitted);
     if (!parsed.success) throw new ChartError('The chart contains invalid or incomplete fields. Review the dish names, values and date.');
     const document = parsed.data;
     const published = operation === 'publish';
-    if (published && (!document.chartDate || uncertainCount(document))) {
-      throw new ChartError('Enter the chart date and review all flagged cells before publishing.');
-    }
+    if (published && !document.chartDate) throw new ChartError('Set the chart date before publishing.');
+    const unreviewed = published ? uncertainCount(document) : 0;
+    if (unreviewed) throw new ChartError(`Review ${unreviewed} flagged cells before publishing.`);
     if (published && !document.categories.some(category => category.dishes.some(dish => !dish.archived))) {
       throw new ChartError('Keep at least one active dish in the published chart.');
     }
-    const comparison = published ? view(await latest(tx, actor.restaurantId, true)) : current;
+    const comparison = published ? await latest(tx, actor.restaurantId, true) : current;
     const changes = changedCells(comparison?.document ?? null, document, published);
+    const delta = current && (operation === 'save' || operation === 'patch') ? makeDraftPatch(current.document, document) : null;
+    if (delta && !delta.cells.length && !delta.structure && delta.chartDate === undefined) return expected;
     const { id, revision } = await tx.allergenChartVersion.create({
       data: { restaurantId: actor.restaurantId, revision: expected + 1, chartDate: document.chartDate,
         editorId: actor.id, editorName: actor.name,
+        ...(delta && { baseRevision: expected, draftPatch: delta }),
         ...(published && { publishedAt: new Date(), verifierId: actor.id, verifierName: actor.name }) },
       select: { id: true, revision: true },
     });
+    if (delta) {
+      if (changes.length) await tx.allergenChartChange.createMany({ data: changes.map(change => ({ ...change, versionId: id })) });
+      return revision;
+    }
     await tx.allergenChartCategory.createMany({ data: document.categories.map((category, position) => ({
       versionId: id, id: category.id, name: category.name, position,
     })) });
@@ -95,3 +127,5 @@ async function write(actor: Actor, expected: number, operation: 'import' | 'save
 export const importReference = (actor: Actor) => write(actor, 0, 'import');
 export const saveChart = (actor: Actor, revision: number, document: unknown) => write(actor, revision, 'save', document);
 export const publishChart = (actor: Actor, revision: number) => write(actor, revision, 'publish');
+
+export const saveChartPatch = (actor: Actor, revision: number, patch: unknown) => write(actor, revision, 'patch', patch);
