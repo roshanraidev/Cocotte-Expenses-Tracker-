@@ -1,0 +1,262 @@
+name: Deploy verified Cocotte Allergen Chart
+on:
+  push:
+    branches: [ops/allergen-chart-cutover]
+permissions: {}
+concurrency:
+  group: cocotte-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Apply only reviewed feedback migration and deploy pinned app
+        env:
+          AWS_HOST: ${{ secrets.AWS_HOST }}
+          SSH_KEY: ${{ secrets.AWS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/cocotte-ssh"
+          ssh-keyscan -t ed25519 "$AWS_HOST" > "$RUNNER_TEMP/cocotte-host" 2>/dev/null
+          test "$(ssh-keygen -lf "$RUNNER_TEMP/cocotte-host" | awk '{print $2}' | sort -u)" = 'SHA256:D/0uRfW6LV1J/mVe0rJwIc9ZzRzn3eBzWXKSF74h6C8'
+          ssh -i "$RUNNER_TEMP/cocotte-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/cocotte-host" ubuntu@"$AWS_HOST" bash -se <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          sha=e9cf07e96491b8dd985d0fc715441ae4f43d7325
+          oldsha=299f2ee7dd1627bca234d3cd0f54fdcaf2240c0d
+          backup=/home/ubuntu/.local/state/cocotte/backups/recipe-release.wr67qutY
+          release="$(mktemp -d "$HOME/cocotte-recipe-release-${sha:0:12}.XXXXXXXX")"
+          old="$(systemctl show cocotte.service -p WorkingDirectory --value)"
+          test -d "$old"
+          cd "$old"
+          test "$(git rev-parse HEAD)" = "$oldsha"
+          test "$(cat "$backup/release.txt")" = "$oldsha"
+          test -s "$backup/restored-counts.txt"
+          sha256sum --check --status "$backup/production.sha256"
+          git diff --quiet HEAD -- src prisma/migrations package.json package-lock.json next.config.ts
+          test "$(systemctl show cocotte.service -p User --value)" = "$(id -un)"
+          if systemctl show cocotte.service -p ExecStart --value | grep -Fq "$old/"; then
+            echo 'Absolute application path in ExecStart requires operator review.'
+            exit 1
+          fi
+          if systemctl list-timers --all --no-legend | grep -Eiq 'cocotte.*(sales|zonal|histor|backfill|notification)'; then
+            echo 'Unexpected Cocotte timer requires operator review.'
+            exit 1
+          fi
+          for account in ubuntu root; do
+            if ! scheduled="$(sudo -n crontab -u "$account" -l 2>&1)"; then
+              [[ "$scheduled" == *"no crontab"* ]] || { echo 'Unable to inspect production cron.'; exit 1; }
+              scheduled=''
+            fi
+            if grep -Eiq '(worker:sales|scripts/workers/(sales|notifications)|scripts/zonal/|resume-preserved-history)' <<<"$scheduled"; then
+              echo 'Legacy Cocotte cron requires operator review.'
+              exit 1
+            fi
+          done
+          sudo -n nginx -t >"$backup/nginx-check.log" 2>&1
+          git fetch origin "$sha"
+          test "$(git rev-parse FETCH_HEAD)" = "$sha"
+          migration=20261213000200_allergen_chart
+          file="prisma/migrations/$migration/migration.sql"
+          test "$(git diff --name-status "$oldsha" "$sha" -- prisma/migrations)" = "$(printf 'A\t%s' "$file")"
+          git worktree add --detach "$release" "$sha"
+          cd "$release"
+          npm ci
+          npm run build:production
+          test "$(git rev-parse HEAD)" = "$sha"
+          if test -f "$old/.env"; then install -m 600 "$old/.env" "$release/.env"; fi
+          audit="$backup/verify-retained.cjs"
+          cat > "$audit" <<'NODE'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const {Client} = require(process.cwd()+'/node_modules/pg');
+          const dotenv = require(process.cwd()+'/node_modules/dotenv');
+          const [pid,path,backup,phase] = process.argv.slice(2);
+          const entry = fs.readFileSync('/proc/'+pid+'/environ','utf8').split('\0').find(x=>x.startsWith('DATABASE_URL='));
+          const url = entry ? entry.slice(13) : dotenv.parse(fs.readFileSync(path+'/.env')).DATABASE_URL;
+          (async () => {
+            const client = new Client({connectionString:url,connectionTimeoutMillis:5000});
+            await client.connect();
+            try {
+              await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+              const report = (await client.query(fs.readFileSync(backup+'/counts.sql','utf8'))).rows[0];
+              if (JSON.stringify(report)!==fs.readFileSync(backup+'/counts.json','utf8')) throw Error('Backup and live row counts differ');
+              const tables = ['Restaurant','Recipe','RecipeType','RecipeComponent','User','RestaurantRecipeLibrary','UserRecipeLibrary','AccessRolePolicy','RecipeFeedback','RecipeFeedbackEvent'];
+              const fingerprints = {};
+              for (const table of tables) {
+                const fields = table==='User' ? "to_jsonb(t)-'lastLoginAt'-'updatedAt'" : 'to_jsonb(t)';
+                const sql = 'SELECT ('+fields+')::text AS row FROM "'+table+'" t ORDER BY 1';
+                const hash = crypto.createHash('sha256');
+                for (const row of (await client.query(sql)).rows) hash.update(row.row).update('\n');
+                fingerprints[table] = hash.digest('hex');
+              }
+              if (phase==='before') fs.writeFileSync(backup+'/cutover-integrity.json',JSON.stringify(fingerprints));
+              else if (JSON.stringify(fingerprints)!==fs.readFileSync(backup+'/cutover-integrity.json','utf8')) throw Error('Retained record fingerprint mismatch');
+              await client.query('ROLLBACK');
+              console.log('Retained counts and fingerprints checked:',phase,JSON.stringify(report));
+            } finally {await client.end();}
+          })().catch(error=>{console.error('Retained data verification failed:',error.code||error.name);process.exitCode=1;});
+          NODE
+          run_audit() {
+            local app_dir="$1" phase="$2" pid
+            pid="$(systemctl show cocotte.service -p MainPID --value)"
+            (cd "$app_dir"; node "$audit" "$pid" "$app_dir" "$backup" "$phase")
+          }
+          run_audit "$old" before
+          test "$(sha256sum "$file" | cut -d' ' -f1)" = b351fb1e47b7fb92a5fad29316812ed09e035aebb601a8d746625e3820b8c95c
+          # Rehearse on this exact production backup before touching production's schema.
+          dbtools="$(pg_config --bindir)"
+          scratch="$(mktemp -d /tmp/cocotte-ac.XXXXXXXX)"
+          chmod 700 "$scratch"
+          test "${#scratch}" -lt 60
+          dispose() {
+            "$dbtools/pg_ctl" -D "$scratch/pg" -m fast stop >>"$backup/allergen-rehearsal.log" 2>&1 || true
+            rm -rf -- "$scratch"
+          }
+          trap dispose EXIT
+          "$dbtools/initdb" -D "$scratch/pg" -A trust --no-locale -E UTF8 >"$backup/allergen-rehearsal.log" 2>&1
+          "$dbtools/pg_ctl" -D "$scratch/pg" -l "$backup/allergen-rehearsal-postgres.log" -o "-h '' -k $scratch -p 55484" -w start >>"$backup/allergen-rehearsal.log" 2>&1
+          "$dbtools/pg_restore" --exit-on-error --no-owner --no-privileges -h "$scratch" -p 55484 -d postgres "$backup/production.dump" >>"$backup/allergen-rehearsal.log" 2>&1
+          psql_scratch=("$dbtools/psql" -X -qAt -v ON_ERROR_STOP=1 -h "$scratch" -p 55484 -d postgres)
+          cat > "$scratch/fingerprints.sql" <<'SQL'
+          SELECT format('SELECT %L, count(*), md5(string_agg(to_jsonb(t)::text, E''\n'' ORDER BY to_jsonb(t)::text)) FROM %I t;', name, name)
+          FROM unnest(ARRAY['Restaurant','Recipe','RecipeType','RecipeComponent','User','Session','AccessRolePolicy','RestaurantRecipeLibrary','UserRecipeLibrary','AuditLog','PasswordReset','LoginThrottle','RecipeFeedback','RecipeFeedbackEvent']) name
+          \gexec
+          SQL
+          "${psql_scratch[@]}" -f "$backup/counts.sql" -f "$scratch/fingerprints.sql" >"$scratch/before"
+          "${psql_scratch[@]}" -f "$file" >>"$backup/allergen-rehearsal.log" 2>&1
+          "${psql_scratch[@]}" -f "$backup/counts.sql" -f "$scratch/fingerprints.sql" >"$scratch/after"
+          cmp "$scratch/before" "$scratch/after"
+          dispose
+          trap - EXIT
+          echo 'Approved additive SQL passed rehearsal on restored production backup.'
+          node - "$backup" "$file" "$migration" >"$backup/allergen-migration-private.log" 2>&1 <<'NODE' || { echo 'Chart migration or ledger verification failed. Application cutover did not start.'; exit 1; }
+          const fs = require('node:fs');
+          const {spawnSync} = require('node:child_process');
+          const {Client} = require('pg');
+          const [backup,file,migration] = process.argv.slice(2);
+          const service = fs.readFileSync(backup+'/service.environment','utf8').split('\0');
+          const entry = service.find(x=>x.startsWith('DATABASE_URL='));
+          const url = new URL(entry ? entry.slice(13) : require('dotenv').parse(fs.readFileSync(backup+'/dotenv')).DATABASE_URL);
+          const keys = {sslmode:'PGSSLMODE',sslcert:'PGSSLCERT',sslkey:'PGSSLKEY',sslrootcert:'PGSSLROOTCERT',sslcrl:'PGSSLCRL',sslcrldir:'PGSSLCRLDIR',channel_binding:'PGCHANNELBINDING',connect_timeout:'PGCONNECT_TIMEOUT',application_name:'PGAPPNAME'};
+          if ([...url.searchParams.keys()].some(key=>key!=='schema'&&!Object.hasOwn(keys,key)) || (url.searchParams.get('schema')??'public')!=='public') throw Error('Unsupported connection configuration');
+          const env = Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('PG')));
+          Object.assign(env,{PGHOST:url.hostname.replace(/^\[|\]$/g,''),PGPORT:url.port||'5432',PGDATABASE:decodeURIComponent(url.pathname.slice(1)),PGUSER:decodeURIComponent(url.username),PGPASSWORD:decodeURIComponent(url.password),PGOPTIONS:'-c lock_timeout=5s'});
+          for (const [key,value] of url.searchParams) if(keys[key]) env[keys[key]]=value;
+          const ledger = 'SELECT migration_name,finished_at,rolled_back_at FROM "_prisma_migrations" ORDER BY started_at';
+          (async()=>{
+            const client = new Client({connectionString:url.href,connectionTimeoutMillis:5000});
+            await client.connect();
+            try {
+              const current = (await client.query(ledger)).rows;
+              if(JSON.stringify(current)!==JSON.stringify(JSON.parse(fs.readFileSync(backup+'/migration-ledger.json')))) throw Error('Live migration ledger changed after backup');
+              const existing = (await client.query(`SELECT to_regclass('public."AllergenChartVersion"') IS NOT NULL OR to_regclass('public."AllergenChartCell"') IS NOT NULL AS exists`)).rows[0].exists;
+              if(existing || current.some(row=>row.migration_name===migration)) throw Error('Allergen Chart already present; review before retrying');
+              if(spawnSync('psql',['-X','--no-password','-v','ON_ERROR_STOP=1','-f',file],{env,stdio:'inherit'}).status!==0) throw Error('psql failed');
+              if(spawnSync('./node_modules/.bin/prisma',['migrate','resolve','--applied',migration],{env:{...process.env,DATABASE_URL:url.href},stdio:'inherit'}).status!==0) throw Error('Prisma ledger registration failed');
+              const checksum = require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+              const result = await client.query('SELECT checksum, finished_at, rolled_back_at FROM "_prisma_migrations" WHERE migration_name=$1',[migration]);
+              if(result.rows.length!==1 || result.rows[0].checksum!==checksum || !result.rows[0].finished_at || result.rows[0].rolled_back_at) throw Error('Allergen Chart ledger mismatch');
+              const counts = (await client.query('SELECT (SELECT count(*) FROM "AllergenChartVersion")::int AS reports, (SELECT count(*) FROM "AllergenChartCell")::int AS events')).rows[0];
+              if(counts.reports!==0 || counts.events!==0) throw Error('Unexpected rows before opening application');
+            } finally { await client.end(); }
+          })().catch(error=>{console.error(error.code||error.name,error.message);process.exitCode=1;});
+          NODE
+          echo 'Only Allergen Chart migration applied and verified in Prisma ledger.'
+          node - "$backup" >"$backup/allergen-import-private.log" 2>&1 <<'NODE' || { echo 'Reference draft import verification failed. Application cutover did not start.'; exit 1; }
+          const fs = require('node:fs');
+          const {spawnSync} = require('node:child_process');
+          const backup = process.argv[2];
+          const entry = fs.readFileSync(backup+'/service.environment','utf8').split('\0').find(x=>x.startsWith('DATABASE_URL='));
+          const url = entry ? entry.slice(13) : require('dotenv').parse(fs.readFileSync(backup+'/dotenv')).DATABASE_URL;
+          const source = `
+            import assert from 'node:assert/strict';
+            import fs from 'node:fs';
+            import { db } from './src/lib/db.ts';
+            import { generateAllergenPdf } from './src/lib/allergen-chart/pdf.ts';
+            import { importReference, workingChart, publishedChart } from './src/lib/allergen-chart/service.ts';
+            const prisma = db();
+            try {
+              const restaurants = await prisma.restaurant.findMany({select:{id:true}});
+              assert.equal(restaurants.length,1);
+              const restaurantId = restaurants[0].id;
+              const owner = await prisma.user.findFirstOrThrow({where:{restaurantId,role:'SUPER_USER',active:true},orderBy:[{createdAt:'asc'},{id:'asc'}],select:{id:true}});
+              const original = JSON.parse(fs.readFileSync('src/lib/allergen-chart/november-reference.json','utf8'));
+              assert.equal(await workingChart(restaurantId),null);
+              await importReference({id:owner.id,restaurantId,name:'November reference import via deployment'});
+              const draft = await workingChart(restaurantId);
+              assert.deepEqual(draft.document,original);
+              assert.equal(draft.publishedAt,null);
+              assert.equal(draft.verifierName,null);
+              assert.equal(await publishedChart(restaurantId),null);
+              const dishes = draft.document.categories.flatMap(category=>category.dishes);
+              assert.equal(draft.document.categories.length,8);
+              assert.equal(dishes.length,64);
+              assert.equal(dishes.flatMap(dish=>dish.cells).length,896);
+              assert.equal(dishes.flatMap(dish=>dish.cells).filter(cell=>cell.removable).length,5);
+              const sample = await generateAllergenPdf(draft.document);
+              assert.equal(sample.subarray(0,4).toString(),'%PDF');
+            } finally { await prisma.$disconnect(); }
+          `;
+          const child = spawnSync(process.execPath,['--conditions=react-server','--import','tsx','--input-type=module','-'],{
+            input:source, env:{...process.env,DATABASE_URL:url}, stdio:['pipe','inherit','inherit'],
+          });
+          if (child.status!==0) process.exit(1);
+          NODE
+          echo 'November reference verified in production as unpublished: 8 categories, 64 dishes, 896 cells, 5 orange highlights.'
+          run_audit "$old" after
+          drop=/etc/systemd/system/cocotte.service.d/92-allergen-chart.conf
+          test ! -e "$drop"
+          sudo -n true
+          previous_active=()
+          previous_enabled=()
+          rollback() {
+            local status=$?
+            trap - EXIT
+            if ((status!=0)); then
+              echo 'Cutover verification failed. Reverting the application override.'
+              sudo -n rm -f -- "$drop"
+              sudo -n systemctl daemon-reload
+              sudo -n systemctl restart cocotte.service
+              sudo -n systemctl is-active cocotte.service
+              for unit in "${previous_enabled[@]}"; do sudo -n systemctl enable "$unit"; done
+              for unit in "${previous_active[@]}"; do sudo -n systemctl start "$unit"; done
+            fi
+            exit "$status"
+          }
+          trap rollback EXIT
+          for unit in cocotte-sales-worker.service cocotte-notifications-worker.service; do
+            if [[ "$(systemctl show "$unit" -p LoadState --value)" == loaded ]]; then
+              if systemctl is-active --quiet "$unit"; then previous_active+=("$unit"); sudo -n systemctl stop "$unit"; fi
+              if systemctl is-enabled --quiet "$unit"; then previous_enabled+=("$unit"); sudo -n systemctl disable "$unit"; fi
+            fi
+          done
+          sudo -n install -d -m 755 "$(dirname "$drop")"
+          printf '[Service]\nWorkingDirectory=%s\n' "$release" | sudo -n tee "$drop" >/dev/null
+          sudo -n systemctl daemon-reload
+          sudo -n systemctl restart cocotte.service
+          sudo -n systemctl is-active --quiet cocotte.service
+          for try in {1..20}; do
+            if [[ "$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' https://www.mrcocotte.com/api/allergen-chart/pdf)" == 401 ]]; then
+              break
+            fi
+            test "$try" -lt 20
+            sleep 2
+          done
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' https://www.mrcocotte.com/api/recipe-feedback)" = 401
+          curl -fsS --max-time 5 https://www.mrcocotte.com/api/health | grep -q '"status":"ok"'
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' https://www.mrcocotte.com/api/zonal/agent/sales)" = 404
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{redirect_url}' https://www.mrcocotte.com/dashboard)" = https://www.mrcocotte.com/recipes
+          test "$(systemctl show cocotte.service -p WorkingDirectory --value)" = "$release"
+          run_audit "$release" after
+          sudo -n journalctl -u cocotte.service -n 35 --no-pager > "$backup/allergen-cutover-journal.log"
+          started="$(systemctl show cocotte.service -p ExecMainStartTimestamp --value)"
+          sudo -n journalctl -u cocotte.service --since "$started" -p err --no-pager -o cat > "$backup/allergen-cutover-errors.log"
+          if grep -qv '^-- No entries --$' "$backup/allergen-cutover-errors.log"; then
+            echo 'Systemd journal reports an application error after restart.'
+            exit 1
+          fi
+          printf 'Verified running release: %s\n' "$sha"
+          REMOTE
