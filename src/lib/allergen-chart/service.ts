@@ -56,6 +56,14 @@ export async function publishedChart(restaurantId: string) {
   return latest(db(), restaurantId, true);
 }
 
+export async function publishedChartRevision(restaurantId: string) {
+  const row = await db().allergenChartVersion.findFirst({
+    where: { restaurantId, publishedAt: { not: null } },
+    orderBy: { revision: 'desc' }, select: { revision: true },
+  });
+  return row?.revision ?? null;
+}
+
 export async function workingChart(restaurantId: string) {
   return latest(db(), restaurantId);
 }
@@ -101,17 +109,18 @@ async function write(actor: Actor, expected: number, operation: 'import' | 'save
     const comparison = published ? await latest(tx, actor.restaurantId, true) : current;
     const changes = changedCells(comparison?.document ?? null, document, published);
     const delta = current && (operation === 'save' || operation === 'patch') ? makeDraftPatch(current.document, document) : null;
-    if (delta && !delta.cells.length && !delta.structure && delta.chartDate === undefined) return expected;
+    if (delta && !delta.cells.length && !delta.structure && delta.chartDate === undefined) return { revision: expected };
+    const publishedAt = signature ? new Date() : null;
     const { id, revision } = await tx.allergenChartVersion.create({
       data: { restaurantId: actor.restaurantId, revision: expected + 1, chartDate: document.chartDate,
         editorId: actor.id, editorName: actor.name,
         ...(delta && { baseRevision: expected, draftPatch: delta }),
-        ...(signature && { signature, publishedAt: new Date(), verifierId: actor.id, verifierName: actor.name }) },
+        ...(signature && { signature, publishedAt, verifierId: actor.id, verifierName: actor.name }) },
       select: { id: true, revision: true },
     });
     if (delta) {
       if (changes.length) await tx.allergenChartChange.createMany({ data: changes.map(change => ({ ...change, versionId: id })) });
-      return revision;
+      return { revision };
     }
     await tx.allergenChartCategory.createMany({ data: document.categories.map((category, position) => ({
       versionId: id, id: category.id, name: category.name, position,
@@ -123,12 +132,15 @@ async function write(actor: Actor, expected: number, operation: 'import' | 'save
       cell.value || cell.removable || cell.uncertain ? [{ ...cell, versionId: id, dishId: row.id, column }] : []));
     if (cells.length) await tx.allergenChartCell.createMany({ data: cells });
     if (changes.length) await tx.allergenChartChange.createMany({ data: changes.map(change => ({ ...change, versionId: id })) });
-    return revision;
+    return {
+      revision,
+      publication: publishedAt ? { revision, document, publishedAt: publishedAt.toISOString(), verifierName: actor.name, signature } : undefined,
+    };
   }, { timeout: 20_000 });
 }
 
-export const importReference = (actor: Actor) => write(actor, 0, 'import');
-export const saveChart = (actor: Actor, revision: number, document: unknown) => write(actor, revision, 'save', document);
+export const importReference = (actor: Actor) => write(actor, 0, 'import').then(result => result.revision);
+export const saveChart = (actor: Actor, revision: number, document: unknown) => write(actor, revision, 'save', document).then(result => result.revision);
 export const publishChart = (actor: Actor, revision: number, signature: unknown) => write(actor, revision, 'publish', signature);
 
 export async function savedChefSignature(actor: Actor) {
@@ -149,4 +161,4 @@ export async function storeChefSignature(actor: Actor, strokes: Signature | null
   });
 }
 
-export const saveChartPatch = (actor: Actor, revision: number, patch: unknown) => write(actor, revision, 'patch', patch);
+export const saveChartPatch = (actor: Actor, revision: number, patch: unknown) => write(actor, revision, 'patch', patch).then(result => result.revision);

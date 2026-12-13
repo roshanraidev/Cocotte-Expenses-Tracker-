@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,6 +42,15 @@ async function screen(page: Page, name: string) {
   await page.screenshot({ path: join(review, name + '.png'), animations: 'disabled' });
 }
 
+async function startApp() {
+  app = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', '3186'], {
+    env: { ...process.env, DATABASE_URL: url }, stdio: 'ignore',
+  });
+  await expect.poll(async () => {
+    try { return (await fetch(base + '/api/health')).status; } catch { return 0; }
+  }, { timeout: 15_000 }).toBe(200);
+}
+
 try {
   await mkdir(review, { recursive: true });
   await exec('initdb', ['-D', cluster, '-A', 'trust', '-U', 'cocotte_browser', '--no-locale']);
@@ -72,12 +82,7 @@ try {
     { id: 'hidden', restaurantId: 'other', typeId: 'other-type', name: 'Foreign recipe', ingredients: [], imageMime: 'image/png', imageBytes: photo },
   ] });
 
-  app = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', '3186'], {
-    env: { ...process.env, DATABASE_URL: url }, stdio: 'ignore',
-  });
-  await expect.poll(async () => {
-    try { return (await fetch(base + '/api/health')).status; } catch { return 0; }
-  }, { timeout: 15_000 }).toBe(200);
+  await startApp();
 
   browser = await chromium.launch({ executablePath: process.env.COCOTTE_TEST_CHROMIUM });
   if (process.env.COCOTTE_TEST_WEBKIT === '1') safari = await webkit.launch();
@@ -376,7 +381,10 @@ try {
   await page.bringToFront();
   await page.goto(base + '/allergen-chart');
   await page.getByRole('button', { name: 'Import November chart as draft' }).click();
-  await page.getByRole('button', { name: 'Edit chart', exact: true }).click();
+  await expect(page.getByText(/Draft saved · Version 1/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Import November chart as draft' })).toHaveCount(0);
+  await expect(installedPage.getByRole('button', { name: 'Continue editing draft' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Continue editing draft', exact: true }).click();
   await expect(page.locator('#main-content').getByText('140 cells need Head Chef review.', { exact: true })).toBeVisible();
   const chartTable = page.locator('.allergen-screen .allergen-grid');
   await expect(chartTable.locator('.allergen-dish')).toHaveCount(64);
@@ -389,17 +397,20 @@ try {
   await page.getByRole('button', { name: 'Preview chart' }).click();
   await screen(page, 'desktop-allergen-draft');
   await page.getByRole('button', { name: 'Back to editor' }).click();
-  await expect(page.getByRole('button', { name: 'Publish changes' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Review and sign' })).toBeDisabled();
   await expect(page.getByText('Set the chart date.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Review flagged cells' }).click();
   const flaggedReview = page.getByRole('group', { name: 'Flagged allergen cells' });
-  await expect(flaggedReview.getByRole('checkbox')).toHaveCount(140);
-  await flaggedReview.getByRole('checkbox').nth(0).check();
-  await flaggedReview.getByRole('checkbox').nth(1).check();
+  await expect(flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ })).toHaveCount(10);
+  await flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ }).first().check();
+  await expect(flaggedReview.getByRole('button', { name: 'Confirm selected (14)' })).toBeEnabled();
+  page.once('dialog', dialog => dialog.dismiss());
+  await flaggedReview.getByRole('button', { name: 'Confirm selected (14)' }).click();
+  await expect(page.getByText('140 cells need Head Chef review.', { exact: true })).toBeVisible();
   page.once('dialog', dialog => dialog.accept());
-  await flaggedReview.getByRole('button', { name: 'Confirm selected (2)' }).click();
-  await expect(flaggedReview.getByRole('checkbox')).toHaveCount(138);
-  await expect(page.getByText('138 cells need Head Chef review.', { exact: true })).toBeVisible();
+  await flaggedReview.getByRole('button', { name: 'Confirm selected (14)' }).click();
+  await expect(flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ })).toHaveCount(9);
+  await expect(page.getByText('126 cells need Head Chef review.', { exact: true })).toBeVisible();
   assert.deepEqual((await workingChart('restaurant'))?.document, reference);
   const saveStarted = performance.now();
   await page.getByRole('button', { name: 'Save draft' }).click();
@@ -410,7 +421,7 @@ try {
   });
   assert.equal(bulkRevision.baseRevision, source!.revision);
   assert.equal(bulkRevision.categories.length, 0);
-  assert.equal(bulkRevision.changes.length, 2);
+  assert.equal(bulkRevision.changes.length, 14);
   for (const change of bulkRevision.changes) {
     assert.equal(change.previousValue, change.newValue);
     assert.equal(change.previousRemovable, change.newRemovable);
@@ -424,7 +435,7 @@ try {
   const nextRevision = await saveChart(reviewer, bulkRevision.revision, confirmed);
   assert.equal(nextRevision, 3);
   await page.reload();
-  await page.getByRole('button', { name: 'Edit chart', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue editing draft', exact: true }).click();
   const orangeCell = chartTable.getByRole('button', { name: 'Warm Baguette, Salted Butter · Milk · X · Can be removed' });
   await orangeCell.click();
   const cellDialog = page.getByRole('dialog', { name: 'Warm Baguette, Salted Butter · Milk' });
@@ -456,7 +467,9 @@ try {
   await expect(page.getByRole('status').filter({ hasText: 'Draft saved.' })).toBeVisible();
   assert.equal(await publishedChart('restaurant'), null);
   await page.getByRole('button', { name: 'Preview chart' }).click();
-  await page.getByRole('button', { name: 'Publish changes' }).click();
+  await page.getByRole('searchbox', { name: 'Search dish' }).fill('baguette');
+  await expect(page.locator('.allergen-screen .allergen-dish')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Review and sign' }).click();
   const approval = page.getByRole('region', { name: 'Confirm publication' });
   const signing = approval.getByRole('img', { name: 'Draw handwritten signature' });
   await expect(approval.getByRole('button', { name: 'Confirm and publish' })).toBeDisabled();
@@ -475,6 +488,7 @@ try {
   await approval.getByRole('button', { name: 'Confirm and publish' }).click();
   await expect(page.locator('#main-content').getByText('Verified chart published.', { exact: true })).toBeVisible();
   await expect(page.locator('#main-content').getByText(/Verified by Alex Chef/)).toBeVisible();
+  await expect(page.locator('.allergen-screen .allergen-dish')).toHaveCount(64);
   const signedPublication = (await publishedChart('restaurant'))!;
   assert.deepEqual(signedPublication.document, confirmed);
   assert.deepEqual(signedPublication.signature, (await prisma.allergenChefSignature.findFirstOrThrow()).strokes);
@@ -489,8 +503,7 @@ try {
   await screen(page, 'desktop-allergen-chart');
 
   await installedPage.bringToFront();
-  await installedPage.reload();
-  await expect(installedPage.locator('.allergen-screen .allergen-dish')).toHaveCount(64);
+  await expect(installedPage.locator('.allergen-screen .allergen-dish')).toHaveCount(64, { timeout: 12_000 });
   await expect(installedPage.getByRole('button', { name: 'Edit chart' })).toHaveCount(0);
   await installedPage.getByRole('searchbox', { name: 'Search dish' }).fill('baguette');
   await expect(installedPage.locator('.allergen-screen .allergen-dish')).toHaveCount(1);
@@ -526,8 +539,8 @@ try {
   const signingPage = await signingMobile.newPage();
   await signIn(signingPage, 'chef@example.test');
   await signingPage.goto(base + '/allergen-chart');
-  await signingPage.getByRole('button', { name: 'Edit chart' }).click();
-  await signingPage.getByRole('button', { name: 'Publish changes' }).click();
+  await signingPage.getByRole('button', { name: 'Continue editing draft' }).click();
+  await signingPage.getByRole('button', { name: 'Review and sign' }).click();
   const mobileApproval = signingPage.getByRole('region', { name: 'Confirm publication' });
   await expect(mobileApproval.getByRole('button', { name: 'Confirm and publish' })).toBeDisabled();
   await mobileApproval.getByRole('button', { name: 'Clear signature', exact: true }).click();
@@ -566,6 +579,18 @@ try {
   await expect(page.getByText('Classic Champagne Vinaigrette', { exact: true })).toBeVisible();
   const storedPhoto = await prisma.recipe.findFirstOrThrow({ where: { name: 'Desktop upload' } });
   assert.deepEqual(storedPhoto.imageBytes, new Uint8Array(photo));
+  const exit = once(app!, 'exit');
+  app!.kill('SIGTERM');
+  await exit;
+  await startApp();
+  const returnedReader = await browser.newContext({ reducedMotion: 'reduce' });
+  const returnedChart = await returnedReader.newPage();
+  await signIn(returnedChart, 'viewer@example.test');
+  await returnedChart.goto(base + '/allergen-chart');
+  await expect(returnedChart.locator('.allergen-screen .allergen-dish')).toHaveCount(64);
+  await expect(returnedChart.getByText(`Published version ${newPublication.revision}`, { exact: false })).toBeVisible();
+  await expect(returnedChart.locator('.allergen-screen').getByRole('img', { name: 'Handwritten signature of Alex Chef' })).toBeVisible();
+  await returnedReader.close();
   const afterCleanup = await browser.newContext({ reducedMotion: 'reduce' });
   await signIn(await afterCleanup.newPage(), 'sam@example.test', replacement);
   await afterCleanup.close();

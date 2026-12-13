@@ -19,11 +19,13 @@ export async function changeAllergenChart(operation: 'import' | 'save' | 'publis
         console.info('Allergen draft save', { durationMs: Math.round(performance.now() - started) });
         return { revision: next, error: '' };
       }
-      case 'publish':
+      case 'publish': {
         if (actor.role !== 'SUPER_USER') return { error: 'Only a Super User can sign and publish this chart.' };
         if (confirmed !== true) return { error: 'Explicitly confirm verification and signing before publishing.' };
-        next = await publishChart(actor, revision, document);
-        break;
+        const result = await publishChart(actor, revision, document);
+        revalidatePath('/allergen-chart');
+        return { ...result, error: '' };
+      }
       default: return { error: 'Unknown chart action.' };
     }
     revalidatePath('/allergen-chart');
