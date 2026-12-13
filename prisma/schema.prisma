@@ -34,6 +34,7 @@ model Restaurant {
   recipes              Recipe[]
   recipeLibraryDefault RestaurantRecipeLibrary?
   recipeLibraries      UserRecipeLibrary[]
+  allergenVersions     AllergenChartVersion[]
 }
 
 model User {
@@ -58,6 +59,9 @@ model User {
   submittedFeedback RecipeFeedback[]      @relation("FeedbackAuthor")
   reviewedFeedback  RecipeFeedback[]      @relation("FeedbackReviewer")
   feedbackEvents    RecipeFeedbackEvent[]
+
+  allergenEdits         AllergenChartVersion[] @relation("AllergenEditor")
+  allergenVerifications AllergenChartVersion[] @relation("AllergenVerifier")
 
   @@unique([id, restaurantId])
   @@index([restaurantId, active])
@@ -250,4 +254,79 @@ model RecipeFeedbackEvent {
   revision     Int
 
   @@unique([feedbackId, revision])
+}
+
+model AllergenChartVersion {
+  id           String                  @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant              @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  revision     Int
+  chartDate    String
+  editorId     String
+  editor       User                    @relation("AllergenEditor", fields: [editorId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  editorName   String
+  verifierId   String?
+  verifier     User?                   @relation("AllergenVerifier", fields: [verifierId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  verifierName String?
+  publishedAt  DateTime?
+  createdAt    DateTime                @default(now())
+  categories   AllergenChartCategory[]
+  changes      AllergenChartChange[]
+
+  @@unique([restaurantId, revision])
+  @@index([restaurantId, publishedAt])
+}
+
+model AllergenChartCategory {
+  versionId String
+  id        String
+  name      String
+  position  Int
+  version   AllergenChartVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  dishes    AllergenChartDish[]
+
+  @@id([versionId, id])
+}
+
+model AllergenChartDish {
+  versionId  String
+  id         String
+  categoryId String
+  name       String
+  position   Int
+  archived   Boolean               @default(false)
+  underlined Boolean               @default(false)
+  category   AllergenChartCategory @relation(fields: [versionId, categoryId], references: [versionId, id], onDelete: Restrict)
+  cells      AllergenChartCell[]
+
+  @@id([versionId, id])
+}
+
+model AllergenChartCell {
+  versionId String
+  dishId    String
+  column    Int
+  value     String
+  removable Boolean           @default(false)
+  uncertain Boolean           @default(false)
+  dish      AllergenChartDish @relation(fields: [versionId, dishId], references: [versionId, id], onDelete: Restrict)
+
+  @@id([versionId, dishId, column])
+}
+
+model AllergenChartChange {
+  id                String               @id @default(uuid())
+  versionId         String
+  version           AllergenChartVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  dishId            String
+  dishName          String
+  column            Int
+  previousValue     String
+  newValue          String
+  previousRemovable Boolean
+  newRemovable      Boolean
+  previousUncertain Boolean
+  newUncertain      Boolean
+
+  @@index([versionId])
 }

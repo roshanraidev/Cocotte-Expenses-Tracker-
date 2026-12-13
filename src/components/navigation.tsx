@@ -2,11 +2,11 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { BookOpen, Users, ShieldCheck, Settings2, Flag } from 'lucide-react';
+import { BookOpen, Users, ShieldCheck, Settings2, Flag, Table2 } from 'lucide-react';
 import { navigationActive, navigationItems } from '@/lib/navigation';
 import type { PermissionActor } from '@/lib/permissions';
 
-export const navigationIcons = { recipes: BookOpen, feedback: Flag, users: Users, access: ShieldCheck, settings: Settings2 };
+export const navigationIcons = { recipes: BookOpen, allergens: Table2, feedback: Flag, users: Users, access: ShieldCheck, settings: Settings2 };
 
 export function Navigation({ actor, feedbackCount }: { actor: PermissionActor; feedbackCount?: number }) {
   const pathname = usePathname();

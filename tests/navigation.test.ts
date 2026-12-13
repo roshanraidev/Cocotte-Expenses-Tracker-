@@ -4,14 +4,14 @@ import { navigationActive, navigationItems } from '@/lib/navigation';
 
 it('lists the destinations for Super Users', () => {
   expect(navigationItems({ role: 'SUPER_USER' }).map(link => link.label)).toEqual([
-    'Recipes', 'Recipe Feedback', 'User Management', 'Access Settings', 'Settings',
+    'Recipes', 'Allergen Chart', 'Recipe Feedback', 'User Management', 'Access Settings', 'Settings',
   ]);
 });
 
 it('honours delegated user permissions and preserves account settings', () => {
-  expect(navigationItems({ role: 'CHEF' }).map(link => link.href)).toEqual(['/recipes', '/settings']);
-  expect(navigationItems({ role: 'CHEF', permissions: ['users.view'] }).map(link => link.href)).toEqual(['/admin/users', '/settings']);
-  expect(navigationItems({ role: 'CHEF', permissions: [] }).map(link => link.href)).toEqual(['/settings']);
+  expect(navigationItems({ role: 'CHEF' }).map(link => link.href)).toEqual(['/recipes', '/allergen-chart', '/settings']);
+  expect(navigationItems({ role: 'CHEF', permissions: ['users.view'] }).map(link => link.href)).toEqual(['/allergen-chart', '/admin/users', '/settings']);
+  expect(navigationItems({ role: 'CHEF', permissions: [] }).map(link => link.href)).toEqual(['/allergen-chart', '/settings']);
   expect(navigationActive('/recipes', '/recipes/abc')).toBe(true);
   expect(navigationActive('/recipes', '/recipes-old')).toBe(false);
 });
@@ -20,4 +20,9 @@ it('offers the review queue only to a Super User or an explicitly authorised sta
   expect(effectivePermissions('ADMINISTRATOR')).not.toContain('feedback.view');
   const permissions = effectivePermissions('ADMINISTRATOR', { 'feedback.view': true });
   expect(navigationItems({ role: 'CHEF', permissions }).map(link => link.href)).toContain('/admin/recipe-feedback');
+});
+
+it('keeps chart reading available while requiring an explicit editing grant', () => {
+  expect(effectivePermissions('ADMINISTRATOR')).not.toContain('allergens.edit');
+  expect(effectivePermissions('ADMINISTRATOR', { 'allergens.edit': true })).toContain('allergens.edit');
 });

@@ -1,0 +1,68 @@
+@font-face{font-family:ChartCalibri;src:url('/allergen-chart/calibri-bold.ttf') format('truetype');font-weight:700;font-display:swap}
+@font-face{font-family:ChartCalibri;src:url('/allergen-chart/calibri-bold-italic.ttf') format('truetype');font-weight:700;font-style:italic;font-display:swap}
+@font-face{font-family:ChartArial;src:url('/allergen-chart/arial-bold.ttf') format('truetype');font-weight:700;font-display:swap}
+@font-face{font-family:ChartArial;src:url('/allergen-chart/arial-regular.ttf') format('truetype');font-weight:400;font-display:swap}
+.allergen-page{min-width:0}
+.allergen-toolbar label{display:grid;gap:.25rem;font-size:.8rem}
+.allergen-toolbar input,.allergen-toolbar select,.allergen-popover input,.allergen-popover select{border:1px solid #aab7ae;border-radius:4px;background:#fff;padding:.45rem .55rem;min-height:36px}
+.allergen-notice{padding:.6rem 0;color:#425248;font-size:.84rem}
+.allergen-notice [role=alert]{color:#992923}
+.allergen-scroll{overflow:auto;max-width:100%;background:white}
+.allergen-document{min-width:1080px;background:#fff;color:#000;font:700 13.3px/1.12 ChartCalibri,Calibri,Arial,sans-serif}
+.allergen-logo{height:70px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:1px}
+.allergen-logo img{width:36.25%;height:auto;max-height:100%;object-fit:contain}
+.allergen-grid{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;border-top:1px solid #000;border-left:1px solid #000}
+.allergen-grid th,.allergen-grid td{border-bottom:1px solid #000;border-right:1px solid #000;vertical-align:middle;text-align:center;background:#fff}
+.allergen-grid .allergen-sticky{position:sticky;left:0;z-index:1}
+.allergen-title th{height:29px;background:#fff2cc;font-size:22px;font-style:italic}
+.allergen-category th{height:24px;background:#ffc000;font-style:italic}
+.allergen-category th:first-child{font-size:17px;font-style:normal}
+.allergen-category th:nth-child(7){font-size:12px}
+.allergen-dish th,.allergen-dish td{height:16px}
+.allergen-dish th{text-align:left;padding:0 2px;overflow-wrap:anywhere}
+.allergen-dish td{font:700 12.6px/1 ChartArial,Arial,sans-serif;overflow-wrap:anywhere}
+.allergen-underlined{text-decoration:underline}
+.allergen-grid .allergen-removable,.allergen-removable{background:#ed7d31}
+.allergen-cross,.allergen-legend{border:1px solid black;border-top:0}
+.allergen-cross{padding:2px;text-align:center;font:700 13.4px/1.1 ChartArial,Arial,sans-serif}
+.allergen-legend{display:grid;grid-template-columns:18.82% 29.2% 1fr}
+.allergen-index{border-right:1px solid black;padding:2px 18%;font:400 17px ChartArial,Arial,sans-serif}
+.allergen-key{border-right:1px solid black;font:700 12.6px ChartArial,Arial,sans-serif}
+.allergen-key>div{min-height:16px;border-bottom:1px solid black;padding:1px 3px}
+.allergen-key>div:last-child{border-bottom:0;display:flex;align-items:center;padding:0;gap:4px}
+.allergen-key .allergen-removable{width:19.4%;min-height:15px;border-right:1px solid black}
+.allergen-signature{padding:2px 7%;font:400 17px ChartArial,Arial,sans-serif}
+.allergen-signature p{font-size:12px}
+.allergen-document-edit{min-width:1430px}
+.allergen-document-edit .allergen-grid .allergen-dish td{height:44px}
+.allergen-cell-button{width:100%;min-height:43px;cursor:pointer}
+.allergen-cell-button sup{color:#9b301c;padding-left:2px}
+.allergen-edit-controls,.allergen-edit-dish,.allergen-reorder{display:flex;align-items:center;gap:.4rem}
+.allergen-edit-controls,.allergen-edit-dish{padding:3px;text-align:left}
+.allergen-edit-controls input,.allergen-edit-dish input{width:auto;min-width:0;flex:1;border:1px solid #aab7ae;padding:4px}
+.allergen-edit-controls input{max-width:220px}
+.allergen-reorder button{min-height:32px;min-width:22px}
+.allergen-reorder button:disabled{opacity:.35}
+.allergen-grip{cursor:grab}
+.allergen-popover{position:fixed;right:auto;bottom:auto;width:min(310px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;margin:0;border:1px solid #aab7ae;border-radius:8px;background:white;padding:12px;color:#18382a;font-size:.85rem;box-shadow:0 8px 28px #11271930}
+.allergen-popover::backdrop{background:transparent}
+.allergen-popover label{display:grid;gap:.2rem}
+.allergen-popover label.allergen-check,.allergen-toolbar label.allergen-check{display:flex;align-items:center;gap:.4rem}
+.allergen-popover input[type=checkbox],.allergen-toolbar input[type=checkbox]{min-height:auto}
+.allergen-print{display:none}
+.allergen-change-list{margin:8px 0;padding-left:1.25rem;list-style:disc;max-height:23rem;overflow:auto}
+@media print{
+  @page{size:A4 landscape;margin:14mm 11mm}
+  .allergen-toolbar,.allergen-screen{display:none!important}
+  .allergen-print{display:block}
+  .allergen-document{min-width:0;font-size:9.48pt;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  .allergen-logo{height:50pt}
+  .allergen-title th{height:20pt;font-size:16.32pt}
+  .allergen-category th{height:16.92pt}
+  .allergen-category th:first-child{font-size:12.24pt}
+  .allergen-category th:nth-child(7){font-size:8.88pt}
+  .allergen-grid tr,.allergen-legend,.allergen-cross{break-inside:avoid}
+  .allergen-dish th,.allergen-dish td{height:11.04pt}
+  .allergen-dish td{font-size:8.88pt}
+  .allergen-grid .allergen-sticky{position:static}
+}

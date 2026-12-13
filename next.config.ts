@@ -8,7 +8,7 @@ const obsoletePages = [
 
 const config: NextConfig = {
   allowedDevOrigins: (process.env.DEV_ALLOWED_ORIGINS ?? '').split(',').map(host => host.trim()).filter(Boolean),
-  serverExternalPackages: ['argon2', 'pg'],
+  serverExternalPackages: ['argon2', 'pg', 'pdfkit'],
   experimental: { serverActions: { bodySizeLimit: '10mb' } },
   async redirects() {
     return [
@@ -30,7 +30,7 @@ const config: NextConfig = {
         { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
         { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'" },
       ] },
-      ...['/recipes/:path*', '/admin/:path*', '/settings', '/access-denied', '/login', '/reset-password'].map(source => ({
+      ...['/allergen-chart', '/recipes/:path*', '/admin/:path*', '/settings', '/access-denied', '/login', '/reset-password'].map(source => ({
         source, headers: [{ key: 'Cache-Control', value: 'private, no-store' }],
       })),
       { source: '/kitchen-sw.js', headers: [{ key: 'Cache-Control', value: 'no-store' }] },

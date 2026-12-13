@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -88,7 +88,7 @@ try {
   await screen(page, 'desktop-login');
   await signIn(page, 'chef@example.test');
   await expect(page.getByRole('navigation', { name: 'Main navigation' }).locator('a')).toHaveText([
-    'RecipesRecipes', 'Recipe FeedbackRecipe Feedback', 'User ManagementUser Management', 'Access SettingsAccess Settings', 'SettingsSettings',
+    'RecipesRecipes', 'Allergen ChartAllergen Chart', 'Recipe FeedbackRecipe Feedback', 'User ManagementUser Management', 'Access SettingsAccess Settings', 'SettingsSettings',
   ]);
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Save as restaurant default' }).click();
@@ -369,6 +369,114 @@ try {
   await expect(installedFooter.getByRole('status')).toContainText('Your report was sent');
   await installedPage.goto(base + '/settings');
   await expect(installedPage.getByText('Cocotte is installed on this device.')).toBeVisible();
+  await installedPage.goto(base + '/allergen-chart');
+  await expect(installedPage.locator('#main-content').getByText('No verified allergen chart has been published.')).toBeVisible();
+  assert.equal((await standalone.request.get(base + '/api/allergen-chart/pdf')).status(), 404);
+
+  await page.bringToFront();
+  await page.goto(base + '/allergen-chart');
+  await page.getByRole('button', { name: 'Import November chart as draft' }).click();
+  await page.getByRole('button', { name: 'Edit chart', exact: true }).click();
+  await expect(page.locator('#main-content').getByText('Unpublished draft', { exact: false })).toBeVisible();
+  const chartTable = page.locator('.allergen-screen .allergen-grid');
+  await expect(chartTable.locator('.allergen-dish')).toHaveCount(64);
+  await expect(chartTable.locator('td.allergen-removable')).toHaveCount(5);
+  const { workingChart, publishedChart, saveChart } = await import('../src/lib/allergen-chart/service');
+  const reference = JSON.parse(await readFile('src/lib/allergen-chart/november-reference.json', 'utf8'));
+  const source = await workingChart('restaurant');
+  assert.deepEqual(source?.document, reference);
+  assert.equal(await publishedChart('restaurant'), null);
+  await page.getByRole('button', { name: 'Preview chart' }).click();
+  await screen(page, 'desktop-allergen-draft');
+  await page.getByRole('button', { name: 'Back to editor' }).click();
+  await page.getByRole('button', { name: 'Publish changes' }).click();
+  await expect(page.getByRole('button', { name: 'Confirm and publish' })).toBeDisabled();
+  await page.getByRole('region', { name: 'Confirm publication' }).getByRole('button', { name: 'Cancel' }).click();
+  // Keep the initial 64 reference values intact and explicitly acknowledge the all-blank rows for this fixture only.
+  const confirmed = structuredClone(reference);
+  confirmed.chartDate = '2026-11-30';
+  for (const category of confirmed.categories) for (const dish of category.dishes) for (const cell of dish.cells) cell.uncertain = false;
+  const nextRevision = await saveChart(reviewer, source!.revision, confirmed);
+  assert.equal(nextRevision, 2);
+  await page.reload();
+  await page.getByRole('button', { name: 'Edit chart', exact: true }).click();
+  const orangeCell = chartTable.getByRole('button', { name: 'Warm Baguette, Salted Butter · Milk · X · Can be removed' });
+  await orangeCell.click();
+  const cellDialog = page.getByRole('dialog', { name: 'Warm Baguette, Salted Butter · Milk' });
+  await expect(cellDialog.getByLabel('Can be removed')).toBeChecked();
+  await cellDialog.getByLabel('Can be removed').uncheck();
+  await cellDialog.getByRole('button', { name: 'Apply' }).click();
+  assert.equal((await workingChart('restaurant'))?.document.categories[0].dishes[3].cells[9].removable, true);
+  await chartTable.getByRole('button', { name: 'Warm Baguette, Salted Butter · Milk · X', exact: true }).click();
+  await cellDialog.getByLabel('Can be removed').check();
+  await cellDialog.getByRole('button', { name: 'Apply' }).click();
+
+  const olive = chartTable.getByRole('button', { name: 'Move Provencal Olives up', exact: true });
+  await expect(olive).toBeDisabled();
+  await chartTable.getByRole('button', { name: 'Move Provencal Olives down', exact: true }).click();
+  await expect(chartTable.locator('.allergen-dish').first().getByRole('textbox')).toHaveValue('Brioche Tear & Share');
+  await chartTable.getByRole('button', { name: 'Move Provencal Olives up', exact: true }).click();
+  const transfer = await page.evaluateHandle(() => new DataTransfer());
+  await chartTable.locator('[title="Drag Sides"]').dispatchEvent('dragstart', { dataTransfer: transfer });
+  const drop = chartTable.locator('.allergen-edit-controls').nth(5);
+  await drop.dispatchEvent('dragover', { dataTransfer: transfer });
+  await drop.dispatchEvent('drop', { dataTransfer: transfer });
+  await transfer.dispose();
+  await expect(chartTable.locator('.allergen-category').nth(4).locator('th').first()).toHaveText('Sauces');
+  await chartTable.getByRole('button', { name: 'Move Sides up', exact: true }).click();
+  await chartTable.getByRole('button', { name: 'Move Sides down', exact: true }).click();
+  await expect(chartTable.locator('.allergen-category').nth(4).locator('th').first()).toHaveText('Sauces');
+  await chartTable.getByRole('button', { name: 'Move Sides up', exact: true }).click();
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  await expect(page.getByRole('status')).toContainText('Draft saved.');
+  assert.equal(await publishedChart('restaurant'), null);
+  await page.getByRole('button', { name: 'Preview chart' }).click();
+  await page.getByRole('button', { name: 'Publish changes' }).click();
+  const approval = page.getByRole('region', { name: 'Confirm publication' });
+  await approval.getByLabel(/verified the chart/).check();
+  await approval.getByRole('button', { name: 'Confirm and publish' }).click();
+  await expect(page.locator('#main-content').getByText('Verified chart published.', { exact: true })).toBeVisible();
+  await expect(page.locator('#main-content').getByText(/Verified by Alex Chef/)).toBeVisible();
+  assert.deepEqual((await publishedChart('restaurant'))?.document, confirmed);
+  assert.equal(await publishedChart('other'), null);
+  await screen(page, 'desktop-allergen-chart');
+
+  await installedPage.bringToFront();
+  await installedPage.reload();
+  await expect(installedPage.locator('.allergen-screen .allergen-dish')).toHaveCount(64);
+  await expect(installedPage.getByRole('button', { name: 'Edit chart' })).toHaveCount(0);
+  await installedPage.getByRole('searchbox', { name: 'Search dish' }).fill('baguette');
+  await expect(installedPage.locator('.allergen-screen .allergen-dish')).toHaveCount(1);
+  await installedPage.getByRole('searchbox', { name: 'Search dish' }).fill('');
+  const scroll = installedPage.getByRole('region', { name: 'Scrollable allergen chart' });
+  assert(await scroll.evaluate(el => el.scrollWidth > el.clientWidth));
+  const sticky = scroll.getByRole('columnheader', { name: 'Name Of Dish' });
+  const left = (await sticky.boundingBox())!.x;
+  await scroll.evaluate(el => { el.scrollLeft = 300; });
+  assert(Math.abs((await sticky.boundingBox())!.x - left) < 2);
+  await screen(installedPage, 'mobile-allergen-chart');
+  const exportResponse = await standalone.request.get(base + '/api/allergen-chart/pdf');
+  assert.equal(exportResponse.status(), 200);
+  assert.match(exportResponse.headers()['cache-control'], /no-store/);
+  const exportBytes = await exportResponse.body();
+  assert.equal(exportBytes.subarray(0, 4).toString(), '%PDF');
+  await writeFile(join(review, 'published-allergen-chart.pdf'), exportBytes);
+  await page.bringToFront();
+  await page.emulateMedia({ media: 'print' });
+  await expect(page.getByRole('link', { name: 'Download PDF' })).toBeHidden();
+  await expect(page.locator('.allergen-print .allergen-grid')).toBeVisible();
+  await page.pdf({ path: join(review, 'browser-printed-allergen-chart.pdf'), printBackground: true, preferCSSPageSize: true });
+  await page.emulateMedia({ media: 'screen' });
+  // A subsequent saved draft still cannot replace the published chart or download.
+  const nextDraft = structuredClone(confirmed);
+  nextDraft.categories[0].dishes[3].cells[9].value = 'M';
+  const publishedRevision = (await publishedChart('restaurant'))!.revision;
+  await saveChart(reviewer, publishedRevision, nextDraft);
+  const refreshedExport = await standalone.request.get(base + '/api/allergen-chart/pdf');
+  assert.match(refreshedExport.headers()['content-disposition'], new RegExp('v' + publishedRevision + '\\.pdf'));
+  assert.deepEqual((await publishedChart('restaurant'))?.document, confirmed);
+  await page.getByRole('link', { name: 'Version history' }).click();
+  await expect(page.getByText(/Version .* Published .* Alex Chef/).first()).toBeVisible();
   await standalone.close();
 
   await exec('pg_dump', ['--format=custom', '--file', join(root, 'before-cleanup.dump'), url]);
@@ -381,7 +489,7 @@ try {
   await signIn(await afterCleanup.newPage(), 'sam@example.test', replacement);
   await afterCleanup.close();
   assert.deepEqual(errors, []);
-  console.log('PASS: recipe feedback workflow and recipe lifecycle, desktop and emulated mobile photo uploads, account lifecycle and reset, role settings, isolation, manifest and simulated standalone launch, cache headers, retired routes, logout and native PostgreSQL cleanup rehearsal.');
+  console.log('PASS: allergen import, permissions, review, pagination export and publish; recipe feedback workflow and recipe lifecycle, desktop and emulated mobile photo uploads, account lifecycle and reset, role settings, isolation, manifest and simulated standalone launch, cache headers, retired routes, logout and native PostgreSQL cleanup rehearsal.');
   console.log('Screenshots: ' + review);
 } finally {
   await safari?.close();
