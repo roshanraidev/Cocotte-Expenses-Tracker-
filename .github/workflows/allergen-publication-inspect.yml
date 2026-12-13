@@ -1,0 +1,59 @@
+name: Inspect Cocotte production Allergen Chart
+on:
+  push:
+    branches: [ops/allergen-publication-inspect]
+permissions: {}
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Read chart inventory in a read-only database transaction
+        env:
+          AWS_HOST: ${{ secrets.AWS_HOST }}
+          SSH_KEY: ${{ secrets.AWS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/cocotte-ssh"
+          ssh-keyscan -t ed25519 "$AWS_HOST" > "$RUNNER_TEMP/cocotte-host" 2>/dev/null
+          test "$(ssh-keygen -lf "$RUNNER_TEMP/cocotte-host" | awk '{print $2}' | sort -u)" = 'SHA256:D/0uRfW6LV1J/mVe0rJwIc9ZzRzn3eBzWXKSF74h6C8'
+          ssh -i "$RUNNER_TEMP/cocotte-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/cocotte-host" ubuntu@"$AWS_HOST" bash -se <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          cwd="$(systemctl show cocotte.service -p WorkingDirectory --value)"
+          test -n "$cwd"
+          cd "$cwd"
+          export APP_PID="$(systemctl show cocotte.service -p MainPID --value)"
+          test "$APP_PID" -gt 0
+          printf 'Running release: '; git rev-parse HEAD
+          git diff --quiet HEAD -- src prisma/migrations next.config.ts package.json package-lock.json
+          node <<'NODE'
+          const fs = require('node:fs');
+          const {spawnSync} = require('node:child_process');
+          const entry = fs.readFileSync('/proc/'+process.env.APP_PID+'/environ','utf8').split('\0').find(value => value.startsWith('DATABASE_URL='));
+          const url = entry ? entry.slice(13) : require('dotenv').parse(fs.readFileSync('.env')).DATABASE_URL;
+          const child = spawnSync(process.execPath,['--conditions=react-server','--import','tsx','--input-type=module','-'],{
+            env:{...process.env,DATABASE_URL:url,PGOPTIONS:'-c default_transaction_read_only=on'},
+            input:`
+              import { db } from './src/lib/db.ts';
+              import { workingChart, publishedChart } from './src/lib/allergen-chart/service.ts';
+              import { uncertainCount } from './src/lib/allergen-chart/document.ts';
+              const prisma = db();
+              try {
+                for (const restaurant of await prisma.restaurant.findMany({select:{id:true}})) {
+                  const [working,published,history] = await Promise.all([
+                    workingChart(restaurant.id), publishedChart(restaurant.id),
+                    prisma.allergenChartVersion.count({where:{restaurantId:restaurant.id}}),
+                  ]);
+                  const dishes = working?.document.categories.flatMap(category=>category.dishes.filter(dish=>!dish.archived)) ?? [];
+                  console.log('Chart inventory:',JSON.stringify({history,workingRevision:working?.revision??null,
+                    publishedRevision:published?.revision??null,draft:!!working&&!working.publishedAt,dishes:dishes.length,
+                    flags:working?uncertainCount(working.document):null,chartDateSet:!!working?.document.chartDate}));
+                }
+              } finally { await prisma.$disconnect(); }
+            `, stdio:['pipe','inherit','ignore'],
+          });
+          if (child.status!==0) { console.error('Chart inventory failed'); process.exitCode=1; }
+          NODE
+          REMOTE
