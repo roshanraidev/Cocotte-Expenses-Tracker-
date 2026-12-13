@@ -26,8 +26,8 @@ jobs:
           umask 077
           sha=299f2ee7dd1627bca234d3cd0f54fdcaf2240c0d
           oldsha=cd140f2eaecb69910b85d6e1d7d12d7fe52745b5
-          backup=/home/ubuntu/.local/state/cocotte/backups/recipe-release.mrkPEN3S
-          release="$HOME/cocotte-recipe-release-${sha:0:12}"
+          backup=/home/ubuntu/.local/state/cocotte/backups/recipe-release.EbvpWWbn
+          release="$(mktemp -d "$HOME/cocotte-recipe-release-${sha:0:12}.XXXXXXXX")"
           old="$(systemctl show cocotte.service -p WorkingDirectory --value)"
           test -d "$old"
           cd "$old"
@@ -108,19 +108,37 @@ jobs:
           test "$(sha256sum "$file" | cut -d' ' -f1)" = c12dadf3e238e6eed56bc0d1974ea2c29df9f1dec746751eb54a9e2253d50969
           # Rehearse on this exact production backup before touching production's schema.
           dbtools="$(pg_config --bindir)"
-          scratch="$(mktemp -d "$backup/feedback-rehearsal.XXXXXXXX")"
+          scratch="$(mktemp -d /tmp/cocotte-fb.XXXXXXXX)"
+          chmod 700 "$scratch"
+          test "${#scratch}" -lt 60
+          previous_backup=/home/ubuntu/.local/state/cocotte/backups/recipe-release.mrkPEN3S
           dispose() {
             "$dbtools/pg_ctl" -D "$scratch/pg" -m fast stop >>"$backup/feedback-rehearsal.log" 2>&1 || true
             rm -rf -- "$scratch"
           }
           trap dispose EXIT
           "$dbtools/initdb" -D "$scratch/pg" -A trust --no-locale -E UTF8 >"$backup/feedback-rehearsal.log" 2>&1
-          "$dbtools/pg_ctl" -D "$scratch/pg" -l "$scratch/postgres.log" -o "-h '' -k $scratch -p 55484" -w start >>"$backup/feedback-rehearsal.log" 2>&1
+          if test -f "$previous_backup/feedback-rehearsal.log"; then
+            grep -E '^pg_ctl: could not start server|^Examine the log output' "$previous_backup/feedback-rehearsal.log" || true
+          fi
+          legacy_socket="$(mktemp -d "$backup/feedback-rehearsal.XXXXXXXX")"
+          if "$dbtools/pg_ctl" -D "$scratch/pg" -l "$backup/feedback-socket-diagnosis.log" -o "-h '' -k $legacy_socket -p 55484" -w start >>"$backup/feedback-socket-diagnosis.log" 2>&1; then
+            "$dbtools/pg_ctl" -D "$scratch/pg" -m fast -w stop >>"$backup/feedback-socket-diagnosis.log" 2>&1
+          else
+            grep -Ei 'unix-domain socket path .* too long|unix socket path .* too long' "$backup/feedback-socket-diagnosis.log" || true
+          fi
+          rmdir "$legacy_socket"
+          "$dbtools/pg_ctl" -D "$scratch/pg" -l "$backup/feedback-postgres.log" -o "-h '' -k $scratch -p 55484" -w start >>"$backup/feedback-rehearsal.log" 2>&1
           "$dbtools/pg_restore" --exit-on-error --no-owner --no-privileges -h "$scratch" -p 55484 -d postgres "$backup/production.dump" >>"$backup/feedback-rehearsal.log" 2>&1
           psql_scratch=("$dbtools/psql" -X -qAt -v ON_ERROR_STOP=1 -h "$scratch" -p 55484 -d postgres)
-          "${psql_scratch[@]}" -f "$backup/counts.sql" >"$scratch/before"
+          cat > "$scratch/fingerprints.sql" <<'SQL'
+          SELECT format('SELECT %L, count(*), md5(string_agg(to_jsonb(t)::text, E''\n'' ORDER BY to_jsonb(t)::text)) FROM %I t;', name, name)
+          FROM unnest(ARRAY['Restaurant','Recipe','RecipeType','RecipeComponent','User','Session','AccessRolePolicy','RestaurantRecipeLibrary','UserRecipeLibrary','AuditLog','PasswordReset','LoginThrottle']) name
+          \gexec
+          SQL
+          "${psql_scratch[@]}" -f "$backup/counts.sql" -f "$scratch/fingerprints.sql" >"$scratch/before"
           "${psql_scratch[@]}" -f "$file" >>"$backup/feedback-rehearsal.log" 2>&1
-          "${psql_scratch[@]}" -f "$backup/counts.sql" >"$scratch/after"
+          "${psql_scratch[@]}" -f "$backup/counts.sql" -f "$scratch/fingerprints.sql" >"$scratch/after"
           cmp "$scratch/before" "$scratch/after"
           dispose
           trap - EXIT
