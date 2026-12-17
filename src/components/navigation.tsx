@@ -2,13 +2,13 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { BookOpen, Users, ShieldCheck, Settings2, Flag, Table2 } from 'lucide-react';
+import { BookOpen, Users, ShieldCheck, Settings2, Flag, Table2, Megaphone } from 'lucide-react';
 import { navigationActive, navigationItems } from '@/lib/navigation';
 import type { PermissionActor } from '@/lib/permissions';
 
-export const navigationIcons = { recipes: BookOpen, allergens: Table2, feedback: Flag, users: Users, access: ShieldCheck, settings: Settings2 };
+export const navigationIcons = { recipes: BookOpen, allergens: Table2, noticeboard: Megaphone, feedback: Flag, users: Users, access: ShieldCheck, settings: Settings2 };
 
-export function Navigation({ actor, feedbackCount }: { actor: PermissionActor; feedbackCount?: number }) {
+export function Navigation({ actor, feedbackCount, unreadNotices }: { actor: PermissionActor; feedbackCount?: number; unreadNotices?: number }) {
   const pathname = usePathname();
   return <nav aria-label="Main navigation" className="space-y-1">
     {navigationItems(actor).map(({ href, label, icon }) => {
@@ -18,6 +18,7 @@ export function Navigation({ actor, feedbackCount }: { actor: PermissionActor; f
         <Icon size={19} strokeWidth={1.6}/>
         <span className="nav-label">{label}</span>
         {icon === 'feedback' && !!feedbackCount && <span className="feedback-nav-count" aria-label={feedbackCount + ' unresolved reports'}>{feedbackCount}</span>}
+        {icon === 'noticeboard' && !!unreadNotices && <span className="feedback-nav-count" aria-label={unreadNotices + ' unread announcements'}>{unreadNotices}</span>}
         <span className="rail-tooltip" aria-hidden="true">{label}</span>
       </Link>;
     })}

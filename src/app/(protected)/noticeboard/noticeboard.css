@@ -1,0 +1,30 @@
+.noticeboard{max-width:66rem;margin-inline:auto;display:grid;gap:1.35rem;color:#173c31}
+.notice-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap}
+.notice-heading p,.notice-byline,.notice-empty{color:#586861}
+.notice-filters,.notice-actions,.notice-options,.notice-format,.notice-meta{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}
+.notice-filters button{padding:.55rem .9rem;border-radius:2rem;color:#365148;background:#f4f5f1}
+.notice-filters button[aria-pressed=true]{background:#173c31;color:white}
+.notice-list,.notice-editor,.notice-fields{display:grid;gap:1rem;min-width:0}
+.notice-fields[hidden]{display:none}
+.notice-card{background:#fff;border:1px solid #e6ebe6;border-radius:.85rem;padding:clamp(1rem,4vw,1.8rem);overflow-wrap:anywhere}
+.notice-card h2,.notice-card h3{font-family:var(--font-serif,Georgia),serif;font-size:clamp(1.25rem,3vw,1.65rem);line-height:1.2;margin:.25rem 0 .35rem}
+.notice-meta,.notice-byline{font-size:.85rem}
+.notice-meta span{display:inline-flex;align-items:center;gap:.3rem}
+.notice-urgent{border-bottom:2px solid #bda26b;color:#533c16;font-weight:650}
+.notice-message{display:grid;gap:.6rem;margin:1rem 0;color:#243d34;line-height:1.6}
+.notice-message ul{list-style:disc;padding-inline-start:1.4rem}
+.notice-attachments{margin-block:.5rem 1rem;display:flex;flex-wrap:wrap;gap:.75rem}
+.notice-attachments a,.notice-link{display:inline-flex;align-items:center;gap:.35rem;text-decoration:underline;text-underline-offset:.2em}
+.notice-actions{margin-top:.6rem}
+.notice-link{padding:.35rem}
+.notice-history{margin-top:1rem;border-top:1px solid #e6ebe6;padding-top:.6rem;font-size:.9rem}
+.notice-history li{padding:.2rem 0}
+.notice-fields label{display:grid;gap:.35rem}
+.notice-fields :is(input:not([type=checkbox]),select,textarea){width:100%;min-width:0;border:1px solid #d7e0d8;border-radius:.4rem;padding:.55rem;background:#fff}
+.notice-fields textarea{resize:vertical}
+.notice-fields .notice-options label,.notice-fields .notice-remove{display:flex;align-items:center}
+.notice-format button{padding:.35rem .5rem;text-decoration:underline}
+.notice-files{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem}
+.notice-files small,.notice-remove{grid-column:1/-1}
+.notice-preview{border-left:3px solid #bda26b;padding-inline-start:1rem}
+@media(max-width:520px){.notice-files{grid-template-columns:1fr}.noticeboard{gap:1rem}.notice-actions button{min-height:40px}}

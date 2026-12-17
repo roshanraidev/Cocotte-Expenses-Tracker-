@@ -125,3 +125,8 @@ body:has(.navigation-sheet[open]){overflow:hidden}
 }
 .install-app-link{display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 4px;color:#f4e4ba;font-size:13px;cursor:pointer}
 .install-app-link:hover{text-decoration:underline}
+
+.notice-toast { position:fixed; z-index:50; right:1rem; bottom:calc(5rem + env(safe-area-inset-bottom)); display:flex; gap:.75rem; align-items:center; max-width:min(26rem,calc(100% - 2rem)); padding:.8rem 1rem; background:#143c30; color:white; border-radius:.6rem; box-shadow:0 8px 28px #142d2733; overflow-wrap:anywhere }
+.notice-toast-urgent { border:2px solid #d2ba7d }
+.notice-toast button { flex:none; display:grid; place-items:center; min-width:32px; min-height:32px }
+@media (min-width:768px) { .notice-toast { bottom:1.25rem } }
