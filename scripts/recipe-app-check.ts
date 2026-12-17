@@ -44,9 +44,9 @@ async function screen(page: Page, name: string) {
 
 async function checkMobileNavigation(page: Page, active: string) {
   const nav = page.getByRole('navigation', { name: 'Mobile navigation' });
-  await expect.poll(() => nav.locator(':scope > * > span:last-child').allTextContents()).toEqual(['Recipes', 'Allergens', 'Noticeboard', 'More']);
-  await expect.poll(() => nav.locator('[aria-current="page"] > span:last-child').allTextContents()).toEqual([active]);
-  assert(await nav.evaluate(element => {
+  await expect.poll(() => page.locator('.mobile-bottom > * > span:last-child').allTextContents()).toEqual(['Recipes', 'Allergens', 'Noticeboard', 'More']);
+  await expect.poll(() => page.locator('.mobile-bottom [aria-current="page"] > span:last-child').allTextContents()).toEqual([active]);
+  assert(await page.locator('.mobile-bottom').evaluate(element => {
     const bounds = element.getBoundingClientRect();
     const scrollport = document.querySelector('.shell-content')!.getBoundingClientRect();
     const items = [...element.children].map(child => child.getBoundingClientRect());
