@@ -12,7 +12,7 @@ const include = {
 } satisfies Prisma.AllergenChartVersionInclude;
 
 type VersionRow = Prisma.AllergenChartVersionGetPayload<{ include: typeof include }>;
-type Actor = { id: string; restaurantId: string; name: string };
+type Actor = { id: string; restaurantId: string; name: string; role?: string };
 
 function view(row: VersionRow | null) {
   if (!row) return null;
@@ -22,7 +22,7 @@ function view(row: VersionRow | null) {
       dishes: category.dishes.map(dish => ({ id: dish.id, name: dish.name, archived: dish.archived,
         underlined: dish.underlined, cells: columns.map((_, column) => {
           const value = dish.cells.find(cell => cell.column === column);
-          return value ? { value: value.value, removable: value.removable, uncertain: value.uncertain } : emptyCell;
+          return value ? { value: value.value, removable: value.removable, uncertain: value.uncertain, ...(value.confirmedAbsent && { confirmedAbsent: true as const }) } : emptyCell;
         }),
       })),
     })),
@@ -102,6 +102,10 @@ async function write(actor: Actor, expected: number, operation: 'import' | 'save
     const signature = published ? readSignature(input) : null;
     if (published && !signature) throw new ChartError('Draw or select a handwritten signature before publishing.');
     if (published && !document.chartDate) throw new ChartError('Set the chart date before publishing.');
+    if ((operation === 'save' || operation === 'patch') && actor.role !== 'SUPER_USER' &&
+        changedCells(current?.document ?? null, document).some(change => !change.previousConfirmedAbsent && change.newConfirmedAbsent)) {
+      throw new ChartError('Only a Super User can confirm that no allergen was identified.');
+    }
     const unreviewed = published ? uncertainCount(document) : 0;
     if (unreviewed) throw new ChartError(`Review ${unreviewed} flagged cells before publishing.`);
     if (published && !document.categories.some(category => category.dishes.some(dish => !dish.archived))) {
@@ -130,7 +134,7 @@ async function write(actor: Actor, expected: number, operation: 'import' | 'save
       ({ cells, row: { ...dish, versionId: id, categoryId: category.id, position } })));
     if (dishes.length) await tx.allergenChartDish.createMany({ data: dishes.map(dish => dish.row) });
     const cells = dishes.flatMap(({ row, cells }) => cells.flatMap((cell, column) =>
-      cell.value || cell.removable || cell.uncertain ? [{ ...cell, versionId: id, dishId: row.id, column }] : []));
+      cell.value || cell.removable || cell.uncertain || cell.confirmedAbsent ? [{ ...cell, versionId: id, dishId: row.id, column }] : []));
     if (cells.length) await tx.allergenChartCell.createMany({ data: cells });
     if (changes.length) await tx.allergenChartChange.createMany({ data: changes.map(change => ({ ...change, versionId: id })) });
     return {

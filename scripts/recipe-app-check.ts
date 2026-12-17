@@ -93,8 +93,85 @@ try {
   await screen(page, 'desktop-login');
   await signIn(page, 'chef@example.test');
   await expect(page.getByRole('navigation', { name: 'Main navigation' }).locator('a')).toHaveText([
-    'RecipesRecipes', 'Allergen ChartAllergen Chart', 'Recipe FeedbackRecipe Feedback', 'User ManagementUser Management', 'Access SettingsAccess Settings', 'SettingsSettings',
+    'RecipesRecipes', 'Allergen ChartAllergen Chart', 'NoticeboardNoticeboard', 'Recipe FeedbackRecipe Feedback', 'User ManagementUser Management', 'Access SettingsAccess Settings', 'SettingsSettings',
   ]);
+  const noticeViewer = await browser.newContext({ ...devices['Pixel 7'], reducedMotion: 'reduce' });
+  const noticeReader = await noticeViewer.newPage();
+  await signIn(noticeReader, 'viewer@example.test');
+  await noticeReader.goto(base + '/noticeboard');
+  await expect(noticeReader.getByRole('button', { name: 'New announcement' })).toHaveCount(0);
+  await expect(noticeReader.locator('#main-content').getByText('No announcements in this view.').filter({ visible: true })).toBeVisible();
+  const { saveNotice } = await import('../src/lib/noticeboard');
+  await assert.rejects(saveNotice({ id: 'viewer', name: 'Jamie Cook', restaurantId: 'restaurant', role: 'CHEF' }, new FormData()), /Only a Super User/);
+  await page.goto(base + '/noticeboard');
+  await page.getByRole('button', { name: 'New announcement' }).click();
+  const editNotice = page.getByRole('region', { name: 'New announcement' });
+  await editNotice.getByLabel('Title').fill('Sunday service briefing');
+  await editNotice.getByLabel('Message', { exact: true }).fill('**Before service**\n\n- Check the pass\n- Brief the team\n\n<img src=x onerror=alert(1)>');
+  await editNotice.getByLabel('Category').selectOption('IMPORTANT');
+  await editNotice.getByLabel('Pin announcement').check();
+  await editNotice.getByLabel('Mark as urgent').check();
+  await editNotice.getByLabel('Image (optional)').setInputFiles({ name: 'brief.png', mimeType: 'image/png', buffer: photo });
+  const brief = Buffer.from('%PDF-1.4\n%%EOF\n');
+  await editNotice.getByLabel('PDF (optional)').setInputFiles({ name: 'service.pdf', mimeType: 'application/pdf', buffer: brief });
+  await editNotice.getByRole('button', { name: 'Preview', exact: true }).click();
+  const previewNotice = page.getByRole('article', { name: 'Announcement preview' });
+  await expect(previewNotice.locator('strong')).toHaveText('Before service');
+  await expect(previewNotice.locator('li')).toHaveCount(2);
+  await expect(previewNotice.locator('img')).toHaveCount(0);
+  await editNotice.getByRole('button', { name: 'Save as draft' }).click();
+  await page.getByRole('button', { name: 'Drafts', exact: true }).click();
+  const draftNotice = page.getByRole('article').filter({ hasText: 'Sunday service briefing' });
+  await expect(draftNotice).toBeVisible();
+  const pdfUrl = (await draftNotice.getByRole('link', { name: 'service.pdf' }).getAttribute('href'))!;
+  const imageUrl = (await draftNotice.getByRole('link', { name: 'brief.png' }).getAttribute('href'))!;
+  assert.equal((await noticeViewer.request.get(base + pdfUrl)).status(), 404);
+  await draftNotice.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Publish immediately' }).click();
+  await expect(noticeReader.getByRole('heading', { name: 'Sunday service briefing' })).toBeVisible({ timeout: 12000 });
+  await expect(noticeReader.getByRole('alert').filter({ hasText: 'Urgent kitchen update' })).toBeVisible();
+  await noticeReader.getByRole('button', { name: 'More navigation' }).click();
+  await expect(noticeReader.getByRole('dialog').getByLabel('1 unread announcements')).toBeVisible();
+  await noticeReader.getByRole('button', { name: 'Close navigation' }).click();
+  const delivered = await noticeViewer.request.get(base + pdfUrl);
+  assert.equal(delivered.status(), 200);
+  assert.match(delivered.headers()['content-disposition'], /^attachment/);
+  assert.deepEqual(await delivered.body(), brief);
+  assert.deepEqual(await (await noticeViewer.request.get(base + imageUrl)).body(), photo);
+  await noticeReader.getByRole('button', { name: 'Unread', exact: true }).click();
+  await noticeReader.getByRole('button', { name: 'Mark as read' }).click();
+  await expect(noticeReader.locator('#main-content').getByText('No announcements in this view.').filter({ visible: true })).toBeVisible();
+  await noticeReader.getByRole('button', { name: 'Important', exact: true }).click();
+  await noticeReader.getByRole('button', { name: 'Acknowledge' }).click();
+  await expect(noticeReader.getByText('Acknowledged', { exact: true })).toBeVisible();
+  await noticeReader.reload();
+  await expect(noticeReader.getByText('Acknowledged', { exact: true })).toBeVisible();
+  await screen(noticeReader, 'mobile-noticeboard');
+  await page.getByRole('button', { name: 'All updates' }).click();
+  const sentNotice = page.getByRole('article').filter({ hasText: 'Sunday service briefing' });
+  await sentNotice.getByRole('button', { name: 'Read and acknowledgement history' }).click();
+  await expect(sentNotice.getByText(/Jamie Cook.*Acknowledged/)).toBeVisible();
+  await screen(page, 'desktop-noticeboard');
+  await sentNotice.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('region', { name: 'Edit announcement' }).getByLabel('Message', { exact: true }).fill('**Updated service plan**');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(noticeReader.getByText('Updated service plan')).toBeVisible();
+  await expect(noticeReader.getByRole('button', { name: 'Acknowledge' })).toBeVisible();
+  assert.equal(await prisma.kitchenNoticeReceipt.count({ where: { userId: 'viewer', revision: 1, acknowledgedAt: { not: null } } }), 1);
+  const otherNoticeReader = await browser.newContext({ reducedMotion: 'reduce' });
+  await signIn(await otherNoticeReader.newPage(), 'foreign@example.test');
+  assert.equal((await otherNoticeReader.request.get(base + pdfUrl)).status(), 404);
+  assert.equal((await otherNoticeReader.request.get(base + '/api/noticeboard')).status(), 200);
+  assert.equal((await (await otherNoticeReader.request.get(base + '/api/noticeboard')).json()).unread, 0);
+  await otherNoticeReader.close();
+  await sentNotice.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(noticeReader.locator('#main-content').getByText('No announcements in this view.').filter({ visible: true })).toBeVisible();
+  assert.equal((await noticeViewer.request.get(base + pdfUrl)).status(), 404);
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await sentNotice.getByRole('button', { name: 'Restore' }).click();
+  await expect(noticeReader.getByRole('heading', { name: 'Sunday service briefing' })).toBeVisible();
+  await noticeViewer.close();
+  await page.goto(base + '/recipes');
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Save as restaurant default' }).click();
   await expect(page.getByText('Restaurant default order saved.')).toBeVisible();
@@ -253,7 +330,7 @@ try {
   await assert.rejects(submitFeedback(actor, { ...double, recipeId: 'hidden', requestId: crypto.randomUUID() }), /no longer available/);
 
   await page.goto(base + feedbackPage);
-  await expect(page.locator('.desktop-sidebar .feedback-nav-count')).toHaveText('1');
+  await expect(page.locator('.desktop-sidebar a[href="/admin/recipe-feedback"] .feedback-nav-count')).toHaveText('1');
   await expect(page.getByText(message)).toBeVisible();
   await screen(page, 'desktop-feedback-queue');
   await page.getByRole('link', { name: 'Review recipe' }).click();
@@ -388,8 +465,8 @@ try {
   const saveStatus = page.locator('#draft-save-status');
   await expect(saveStatus).toHaveText('All changes saved');
   await expect(page.getByRole('button', { name: 'Save draft' })).toBeDisabled();
-  await expect(page.getByRole('progressbar', { name: '140 cells remain unverified' })).toBeVisible();
-  await expect(page.locator('#main-content').getByText('140 cells need Head Chef review.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: '691 cells remain unverified' })).toBeVisible();
+  await expect(page.locator('#main-content').getByText('691 cells need Head Chef review.', { exact: true })).toBeVisible();
   const chartTable = page.locator('.allergen-screen .allergen-grid');
   await expect(chartTable.locator('.allergen-dish')).toHaveCount(64);
   await expect(chartTable.locator('td.allergen-removable')).toHaveCount(5);
@@ -403,26 +480,20 @@ try {
   await page.getByRole('button', { name: 'Back to editor' }).click();
   await expect(page.getByRole('button', { name: 'Review and sign' })).toBeDisabled();
   await expect(page.getByText('Set the chart date.', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Review flagged cells' }).click();
-  const flaggedReview = page.getByRole('group', { name: 'Flagged allergen cells' });
-  await expect(flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ })).toHaveCount(10);
-  const categorySelection = flaggedReview.getByRole('checkbox', { name: /Select all .* flagged cells in/ }).first();
-  await categorySelection.check();
-  const selectedCells = Number((await categorySelection.evaluate(el => el.parentElement?.textContent ?? '')).match(/all (\d+)/)?.[1]);
-  assert(selectedCells >= 14);
-  await expect(flaggedReview.getByRole('button', { name: `Confirm selected (${selectedCells})`, exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Clear selection' }).click();
-  await flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ }).first().check();
-  await expect(flaggedReview.getByRole('button', { name: 'Confirm selected (14)' })).toBeEnabled();
-  page.once('dialog', dialog => dialog.dismiss());
-  await flaggedReview.getByRole('button', { name: 'Confirm selected (14)' }).click();
-  await expect(page.getByText('140 cells need Head Chef review.', { exact: true })).toBeVisible();
+  const pendingDish = (source!.document.categories.flatMap(category => category.dishes)
+    .find(dish => dish.cells.every(cell => cell.uncertain)))!;
+  const verifyDish = page.getByRole('button', { name: `Verify dish ${pendingDish.name}`, exact: true });
+  page.once('dialog', async dialog => {
+    assert.match(dialog.message(), /ingredients, supplier specifications and cross-contact risks/);
+    await dialog.dismiss();
+  });
+  await verifyDish.click();
+  await expect(page.getByText('691 cells need Head Chef review.', { exact: true })).toBeVisible();
   await page.route('**/allergen-chart', route => route.request().method() === 'POST' ? route.abort() : route.continue());
   page.once('dialog', dialog => dialog.accept());
-  await flaggedReview.getByRole('button', { name: 'Confirm selected (14)' }).click();
+  await verifyDish.click();
   await expect(saveStatus).toHaveText('Unsaved changes');
-  await expect(flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ })).toHaveCount(9);
-  await expect(page.getByText('126 cells need Head Chef review.', { exact: true })).toBeVisible();
+  await expect(page.getByText('677 cells need Head Chef review.', { exact: true })).toBeVisible();
   await expect(saveStatus).toHaveText('Save failed');
   await expect(page.getByRole('button', { name: 'Save draft' })).toBeEnabled();
   await page.unroute('**/allergen-chart');
@@ -442,6 +513,8 @@ try {
     assert.equal(change.previousRemovable, change.newRemovable);
     assert.equal(change.previousUncertain, true);
     assert.equal(change.newUncertain, false);
+    assert.equal(change.previousConfirmedAbsent, false);
+    assert.equal(change.newConfirmedAbsent, true);
   }
   const chartDateInput = page.getByLabel('Chart date');
   await page.route('**/allergen-chart', async route => {
@@ -461,16 +534,25 @@ try {
   await reopened.goto(base + '/allergen-chart');
   await reopened.getByRole('button', { name: 'Continue editing draft' }).click();
   await expect(reopened.getByLabel('Chart date')).toHaveValue('2026-11-30');
-  await expect(reopened.getByText('126 cells remain unverified', { exact: true })).toBeVisible();
+  await expect(reopened.getByText('677 cells remain unverified', { exact: true })).toBeVisible();
   await reopened.close();
-  // Keep the initial 64 reference values intact and explicitly acknowledge the all-blank rows for this fixture only.
-  const confirmed = structuredClone(reference);
-  confirmed.chartDate = '2026-11-30';
-  for (const category of confirmed.categories) for (const dish of category.dishes) for (const cell of dish.cells) cell.uncertain = false;
-  const nextRevision = await saveChart(reviewer, autosaved.revision, confirmed);
-  assert.equal(nextRevision, autosaved.revision + 1);
-  await page.reload();
-  await page.getByRole('button', { name: 'Continue editing draft', exact: true }).click();
+  const individual = chartTable.getByRole('button', { name: /Unknown.*Needs Head Chef review/ }).first();
+  await individual.click();
+  const individualEditor = page.getByRole('dialog');
+  await individualEditor.getByLabel(/I checked the ingredients/).check();
+  await individualEditor.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('676 cells remain unverified', { exact: true })).toBeVisible();
+  for (const category of source!.document.categories) {
+    const verifyCategory = page.getByRole('button', { name: `Verify category ${category.name}`, exact: true });
+    if (await verifyCategory.count()) {
+      page.once('dialog', dialog => dialog.accept());
+      await verifyCategory.click();
+    }
+  }
+  await expect(page.getByText('0 cells remain unverified', { exact: true })).toBeVisible();
+  await expect(saveStatus).toHaveText('All changes saved');
+  const confirmed = (await workingChart('restaurant'))!.document;
+  assert.equal(confirmed.categories.flatMap(category => category.dishes.flatMap(dish => dish.cells)).filter(cell => cell.confirmedAbsent).length, 691);
   const orangeCell = chartTable.getByRole('button', { name: 'Warm Baguette, Salted Butter · Milk · X · Can be removed' });
   await orangeCell.click();
   const cellDialog = page.getByRole('dialog', { name: 'Warm Baguette, Salted Butter · Milk' });
@@ -614,6 +696,8 @@ try {
   await expect(page.getByText('Classic Champagne Vinaigrette', { exact: true })).toBeVisible();
   const storedPhoto = await prisma.recipe.findFirstOrThrow({ where: { name: 'Desktop upload' } });
   assert.deepEqual(storedPhoto.imageBytes, new Uint8Array(photo));
+  await desktop.close();
+  await viewer.close();
   const exit = once(app!, 'exit');
   app!.kill('SIGTERM');
   await exit;
@@ -623,14 +707,17 @@ try {
   await signIn(returnedChart, 'viewer@example.test');
   await returnedChart.goto(base + '/allergen-chart');
   await expect(returnedChart.locator('.allergen-screen .allergen-dish')).toHaveCount(64);
-  await expect(returnedChart.getByText(`Published version ${newPublication.revision}`, { exact: false })).toBeVisible();
+  await expect(returnedChart.locator('#main-content').getByText(`Published version ${newPublication.revision}`, { exact: false }).filter({ visible: true })).toBeVisible();
   await expect(returnedChart.locator('.allergen-screen').getByRole('img', { name: 'Handwritten signature of Alex Chef' })).toBeVisible();
+  await returnedChart.goto(base + '/noticeboard');
+  await expect(returnedChart.locator('#main-content').getByRole('heading', { name: 'Sunday service briefing' })).toBeVisible();
+  await expect(returnedChart.locator('#main-content').getByRole('button', { name: 'Acknowledge' })).toBeVisible();
   await returnedReader.close();
   const afterCleanup = await browser.newContext({ reducedMotion: 'reduce' });
   await signIn(await afterCleanup.newPage(), 'sam@example.test', replacement);
   await afterCleanup.close();
   assert.deepEqual(errors, []);
-  console.log('PASS: allergen import, permissions, review, pagination export and publish; recipe feedback workflow and recipe lifecycle, desktop and emulated mobile photo uploads, account lifecycle and reset, role settings, isolation, manifest and simulated standalone launch, cache headers, retired routes, logout and native PostgreSQL cleanup rehearsal.');
+  console.log('PASS: Noticeboard live publishing, drafts, file access, receipts and history; allergen import, permissions, review, pagination export and publish; recipe feedback workflow and recipe lifecycle, desktop and emulated mobile photo uploads, account lifecycle and reset, role settings, isolation, manifest and simulated standalone launch, cache headers, retired routes, logout and native PostgreSQL cleanup rehearsal.');
   console.log('Screenshots: ' + review);
 } finally {
   await safari?.close();

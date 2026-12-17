@@ -25,7 +25,7 @@ export default async function AllergenChartPage({ searchParams }: { searchParams
         {signature && <SignatureInk className="allergen-history-signature" strokes={signature} role="img" aria-label="Archived Head Chef signature" />}
         <ul className="allergen-change-list">
           {version.changes.map(change => <li key={change.id}>
-            {change.dishName} · {columns[change.column]} · {change.previousValue || 'Blank'} → {change.newValue || 'Blank'}
+            {change.dishName} · {columns[change.column]} · {change.previousValue || (change.previousConfirmedAbsent ? 'No identified allergen' : 'Unknown')} → {change.newValue || (change.newConfirmedAbsent ? 'No identified allergen' : 'Unknown')}
             {' · Removable '}{change.previousRemovable ? 'yes' : 'no'} → {change.newRemovable ? 'yes' : 'no'}
             {' · Needs review '}{change.previousUncertain ? 'yes' : 'no'} → {change.newUncertain ? 'yes' : 'no'}
           </li>)}

@@ -8,6 +8,7 @@ import {Navigation,navigationIcons} from './navigation';
 import {navigationActive,navigationItems} from '@/lib/navigation';
 import {can,type Permission} from '@/lib/permissions';
 import {useFeedbackRefresh} from './use-feedback-refresh';
+import { useNoticeboard } from './use-noticeboard';
 const preference='cocotte.sidebar.collapsed';
 function snapshot(){try{return localStorage.getItem(preference)==='true';}catch{return false;}}
 function subscribe(callback:()=>void){window.addEventListener('storage',callback);window.addEventListener('cocotte-sidebar',callback);return()=>{window.removeEventListener('storage',callback);window.removeEventListener('cocotte-sidebar',callback);};}
@@ -61,8 +62,15 @@ export function ApplicationShell({children,brand,account,admin,permissions}:{chi
  useEffect(()=>{const query=matchMedia('(min-width:768px)');const close=()=>{if(query.matches)sheet.current?.close();};query.addEventListener('change',close);return()=>query.removeEventListener('change',close);},[]);
  function toggle(){try{localStorage.setItem(preference,String(!collapsed));window.dispatchEvent(new Event('cocotte-sidebar'));}catch{/* Storage may be unavailable in private browsing. */}}
  const feedback=useFeedbackRefresh<{count:number}>(can(actor,'feedback.view')?'/api/recipe-feedback':null);
- const nav=<Navigation actor={actor} feedbackCount={feedback?.count}/>;
+ const notices=useNoticeboard(path);
+ const nav=<Navigation actor={actor} feedbackCount={feedback?.count} unreadNotices={notices.unread}/>;
  return <div ref={shell} className={`app-shell adaptive-shell ${collapsed?'is-collapsed':''}`}>
+  {notices.notice && <aside className={`notice-toast ${notices.notice.urgent ? 'notice-toast-urgent' : ''}`} aria-label="Kitchen announcement">
+    <Link href="/noticeboard" onClick={notices.dismiss}>
+      <span role={notices.notice.urgent ? 'alert' : 'status'}>{notices.notice.urgent ? 'Urgent kitchen update' : 'New kitchen update'} · {notices.notice.title}</span>
+    </Link>
+    <button type="button" aria-label="Dismiss announcement" onClick={notices.dismiss}><X size={18}/></button>
+  </aside>}
   <a href="#main-content" className="shell-skip">Skip to content</a>
   <header className="application-header" aria-label="Application header">
    <Link className="mobile-identity" href="/recipes" aria-label="Cocotte home"><span className="mobile-chef"><ChefHat size={25} strokeWidth={1.5}/></span><span>Cocotte<small>Recipe Management</small></span></Link>

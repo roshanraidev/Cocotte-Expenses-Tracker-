@@ -71,11 +71,6 @@
 .allergen-edit-dish{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px}
 .allergen-edit-dish input{grid-column:1/-1;grid-row:1;width:100%;box-sizing:border-box}
 .allergen-archive{justify-self:end}
-.allergen-review{min-width:0;border:0;padding:0;margin:0 0 1rem}
-.allergen-review>p,.allergen-review>button{margin-bottom:.75rem}
-.allergen-review fieldset{border:1px solid #d6ddd8;padding:.6rem;margin-bottom:.6rem;min-width:0}
-.allergen-review legend{padding:0 .3rem;font-weight:600}
-.allergen-review-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.4rem}
 @media print{.allergen-chart-frame{display:none}}
 
 .allergen-signature{position:relative}

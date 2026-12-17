@@ -35,6 +35,7 @@ model Restaurant {
   recipeLibraryDefault RestaurantRecipeLibrary?
   recipeLibraries      UserRecipeLibrary[]
   allergenVersions     AllergenChartVersion[]
+  kitchenNotices       KitchenNotice[]
 }
 
 model User {
@@ -63,6 +64,8 @@ model User {
   allergenEdits         AllergenChartVersion[] @relation("AllergenEditor")
   allergenVerifications AllergenChartVersion[] @relation("AllergenVerifier")
   allergenSignature     AllergenChefSignature?
+  kitchenNotices        KitchenNotice[]
+  kitchenNoticeReceipts KitchenNoticeReceipt[]
 
   @@unique([id, restaurantId])
   @@index([restaurantId, active])
@@ -326,6 +329,7 @@ model AllergenChartCell {
   value     String
   removable Boolean           @default(false)
   uncertain Boolean           @default(false)
+  confirmedAbsent Boolean     @default(false)
   dish      AllergenChartDish @relation(fields: [versionId, dishId], references: [versionId, id], onDelete: Restrict)
 
   @@id([versionId, dishId, column])
@@ -344,6 +348,68 @@ model AllergenChartChange {
   newRemovable      Boolean
   previousUncertain Boolean
   newUncertain      Boolean
+  previousConfirmedAbsent Boolean @default(false)
+  newConfirmedAbsent Boolean @default(false)
 
   @@index([versionId])
+}
+
+enum KitchenNoticeCategory {
+  GENERAL_NEWS
+  MENU_UPDATE
+  KITCHEN_UPDATE
+  TEAM_NEWS
+  IMPORTANT
+}
+
+model KitchenNotice {
+  id           String                @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant            @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  authorId     String
+  author       User                  @relation(fields: [authorId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  authorName   String
+  title        String
+  message      String
+  category     KitchenNoticeCategory
+  pinned       Boolean               @default(false)
+  urgent       Boolean               @default(false)
+  revision     Int                   @default(1)
+  editVersion  Int                   @default(1)
+  publishedAt  DateTime?
+  archivedAt   DateTime?
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  attachments  KitchenNoticeAttachment[]
+  receipts     KitchenNoticeReceipt[]
+
+  @@unique([id, restaurantId])
+  @@index([restaurantId, archivedAt, publishedAt, pinned])
+}
+
+model KitchenNoticeAttachment {
+  id          String        @id @default(uuid())
+  noticeId    String
+  restaurantId String
+  notice      KitchenNotice @relation(fields: [noticeId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  name        String
+  mime        String
+  bytes       Bytes
+  removedAt   DateTime?
+
+  @@index([restaurantId, noticeId, removedAt])
+}
+
+model KitchenNoticeReceipt {
+  noticeId       String
+  restaurantId   String
+  notice         KitchenNotice @relation(fields: [noticeId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  userId         String
+  user           User          @relation(fields: [userId, restaurantId], references: [id, restaurantId], onDelete: Restrict)
+  revision       Int
+  readAt         DateTime
+  acknowledgedAt DateTime?
+
+  @@id([noticeId, userId, revision])
+  @@index([restaurantId, userId])
 }

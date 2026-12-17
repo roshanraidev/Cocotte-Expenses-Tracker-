@@ -30,7 +30,7 @@ const config: NextConfig = {
         { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
         { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'" },
       ] },
-      ...['/allergen-chart', '/recipes/:path*', '/admin/:path*', '/settings', '/access-denied', '/login', '/reset-password'].map(source => ({
+      ...['/allergen-chart', '/noticeboard', '/recipes/:path*', '/admin/:path*', '/settings', '/access-denied', '/login', '/reset-password'].map(source => ({
         source, headers: [{ key: 'Cache-Control', value: 'private, no-store' }],
       })),
       { source: '/kitchen-sw.js', headers: [{ key: 'Cache-Control', value: 'no-store' }] },

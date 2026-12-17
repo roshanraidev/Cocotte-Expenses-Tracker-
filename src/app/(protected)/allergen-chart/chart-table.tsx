@@ -37,7 +37,7 @@ export const ChartTable = memo(function ChartTable({ chart, verified, editor }: 
             className={cell.removable ? 'allergen-removable' : undefined}>
             {editor ? editor.cell(dish, index) : <>
               {cell.value}
-              {!cell.value && <span className="sr-only">Not recorded</span>}
+              {!cell.value && <span className="sr-only">{cell.confirmedAbsent ? 'No identified allergen' : 'Unknown'}</span>}
               {cell.removable && <span className="sr-only"> · Can be removed</span>}
             </>}
           </td>)}
