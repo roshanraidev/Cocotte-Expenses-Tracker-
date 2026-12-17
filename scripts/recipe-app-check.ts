@@ -34,12 +34,27 @@ async function signIn(page: Page, email: string, secret = password) {
   await page.getByLabel('Email address', { exact: true }).fill(email);
   await page.getByLabel('Password', { exact: true }).fill(secret);
   await page.getByRole('button', { name: /Enter Cocotte/ }).click();
-  await expect(page).toHaveURL(base + '/recipes');
+  await page.waitForURL(base + '/recipes');
 }
 
 async function screen(page: Page, name: string) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.screenshot({ path: join(review, name + '.png'), animations: 'disabled' });
+}
+
+async function checkMobileNavigation(page: Page, active: string) {
+  const nav = page.getByRole('navigation', { name: 'Mobile navigation' });
+  await expect.poll(() => page.locator('.mobile-bottom > * > span:last-child').allTextContents()).toEqual(['Recipes', 'Allergens', 'Noticeboard', 'More']);
+  await expect.poll(() => page.locator('.mobile-bottom [aria-current="page"] > span:last-child').allTextContents()).toEqual([active]);
+  assert(await page.locator('.mobile-bottom').evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const scrollport = document.querySelector('.shell-content')!.getBoundingClientRect();
+    const items = [...element.children].map(child => child.getBoundingClientRect());
+    return Math.abs(bounds.bottom - innerHeight) < 2 && scrollport.bottom <= bounds.top + 1 &&
+      items.every(item => item.width >= 44 && item.height >= 44 && Math.abs(item.width - items[0].width) < 1) &&
+      element.scrollWidth <= element.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+  }));
+  return nav;
 }
 
 async function startApp() {
@@ -85,7 +100,11 @@ try {
   await startApp();
 
   browser = await chromium.launch({ executablePath: process.env.COCOTTE_TEST_CHROMIUM });
-  if (process.env.COCOTTE_TEST_WEBKIT === '1') safari = await webkit.launch();
+  if (process.env.COCOTTE_TEST_WEBKIT === '1') {
+    const driver = process.env.COCOTTE_TEST_WEBKIT_DRIVER;
+    const engine = driver ? (await import(driver) as { webkit: typeof webkit }).webkit : webkit;
+    safari = await engine.launch();
+  }
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 950 }, reducedMotion: 'reduce' });
   const page = await desktop.newPage();
   page.on('pageerror', error => errors.push(error.message));
@@ -95,10 +114,16 @@ try {
   await expect(page.getByRole('navigation', { name: 'Main navigation' }).locator('a')).toHaveText([
     'RecipesRecipes', 'Allergen ChartAllergen Chart', 'NoticeboardNoticeboard', 'Recipe FeedbackRecipe Feedback', 'User ManagementUser Management', 'Access SettingsAccess Settings', 'SettingsSettings',
   ]);
-  const noticeViewer = await browser.newContext({ ...devices['Pixel 7'], reducedMotion: 'reduce' });
+  const noticeViewer = await browser.newContext({ ...devices['Pixel 7'], viewport: { width: 320, height: 680 }, reducedMotion: 'reduce' });
   const noticeReader = await noticeViewer.newPage();
   await signIn(noticeReader, 'viewer@example.test');
-  await noticeReader.goto(base + '/noticeboard');
+  const androidNav = await checkMobileNavigation(noticeReader, 'Recipes');
+  await androidNav.getByRole('link', { name: 'Allergens' }).click();
+  await expect(noticeReader).toHaveURL(base + '/allergen-chart');
+  await checkMobileNavigation(noticeReader, 'Allergens');
+  await androidNav.getByRole('link', { name: 'Noticeboard' }).click();
+  await expect(noticeReader).toHaveURL(base + '/noticeboard');
+  await checkMobileNavigation(noticeReader, 'Noticeboard');
   await expect(noticeReader.getByRole('button', { name: 'New announcement' })).toHaveCount(0);
   await expect(noticeReader.locator('#main-content').getByText('No announcements in this view.').filter({ visible: true })).toBeVisible();
   const { saveNotice } = await import('../src/lib/noticeboard');
@@ -130,8 +155,11 @@ try {
   await page.getByRole('button', { name: 'Publish immediately' }).click();
   await expect(noticeReader.getByRole('heading', { name: 'Sunday service briefing' })).toBeVisible({ timeout: 12000 });
   await expect(noticeReader.getByRole('alert').filter({ hasText: 'Urgent kitchen update' })).toBeVisible();
+  await expect(androidNav.getByRole('link', { name: 'Noticeboard, 1 unread announcement' }).locator('.mobile-notice-count')).toHaveText('1');
   await noticeReader.getByRole('button', { name: 'More navigation' }).click();
-  await expect(noticeReader.getByRole('dialog').getByLabel('1 unread announcements')).toBeVisible();
+  const androidMore = noticeReader.getByRole('dialog');
+  await expect(androidMore.getByRole('navigation').getByRole('link')).toHaveText(['SettingsSettings']);
+  await expect(androidMore.getByRole('link', { name: /Recipes|Allergen Chart|Noticeboard/ })).toHaveCount(0);
   await noticeReader.getByRole('button', { name: 'Close navigation' }).click();
   const delivered = await noticeViewer.request.get(base + pdfUrl);
   assert.equal(delivered.status(), 200);
@@ -141,6 +169,7 @@ try {
   await noticeReader.getByRole('button', { name: 'Unread', exact: true }).click();
   await noticeReader.getByRole('button', { name: 'Mark as read' }).click();
   await expect(noticeReader.locator('#main-content').getByText('No announcements in this view.').filter({ visible: true })).toBeVisible();
+  await expect(androidNav.locator('.mobile-notice-count')).toHaveCount(0);
   await noticeReader.getByRole('button', { name: 'Important', exact: true }).click();
   await noticeReader.getByRole('button', { name: 'Acknowledge' }).click();
   await expect(noticeReader.getByText('Acknowledged', { exact: true })).toBeVisible();
@@ -184,7 +213,7 @@ try {
   await screen(page, 'desktop-recipe');
 
   for (const [label, profile] of [['Desktop', null], ['Android', devices['Pixel 7']], ['iPhone', devices['iPhone 15']]] as const) {
-    const engine = label === 'iPhone' ? safari ?? browser : browser;
+    const engine = label === 'iPhone' && !process.env.COCOTTE_TEST_WEBKIT_DRIVER ? safari ?? browser : browser;
     const context: BrowserContext = profile ? await engine.newContext({ ...profile, reducedMotion: 'reduce' }) : desktop;
     const tab = profile ? await context.newPage() : page;
     if (profile) {
@@ -435,6 +464,24 @@ try {
   await expect(staff).toHaveURL(base + '/login');
   await staff.goto(base + manifest.start_url);
   await expect(staff).toHaveURL(base + '/login');
+  if (safari) {
+    const iphone = await safari.newContext({ ...devices['iPhone 15'], reducedMotion: 'reduce' });
+    const chefPhone = await iphone.newPage();
+    await signIn(chefPhone, 'chef@example.test');
+    const iosNav = await checkMobileNavigation(chefPhone, 'Recipes');
+    await iosNav.getByRole('link', { name: 'Allergens' }).click();
+    await chefPhone.waitForURL(base + '/allergen-chart');
+    await checkMobileNavigation(chefPhone, 'Allergens');
+    await iosNav.getByRole('link', { name: /Noticeboard/ }).click();
+    await chefPhone.waitForURL(base + '/noticeboard');
+    await checkMobileNavigation(chefPhone, 'Noticeboard');
+    await iosNav.getByRole('button', { name: 'More navigation' }).click();
+    const moreMenu = chefPhone.getByRole('dialog').getByRole('navigation');
+    await expect.poll(() => moreMenu.locator('.nav-label').allTextContents()).toEqual([
+      'Recipe Feedback', 'User Management', 'Access Settings', 'Settings',
+    ]);
+    await iphone.close();
+  }
   const standalone = await browser.newContext({ ...devices['iPhone 15'], reducedMotion: 'reduce' });
   await standalone.addInitScript(() => {
     Object.defineProperty(navigator, 'standalone', { value: true });
@@ -442,6 +489,13 @@ try {
   const installedPage = await standalone.newPage();
   await signIn(installedPage, 'viewer@example.test');
   await installedPage.goto(base + manifest.start_url);
+  const standaloneNav = await checkMobileNavigation(installedPage, 'Recipes');
+  await standaloneNav.getByRole('button', { name: 'More navigation' }).click();
+  await installedPage.getByRole('dialog').getByRole('link', { name: /Settings/ }).click();
+  await expect(installedPage).toHaveURL(base + '/settings');
+  await checkMobileNavigation(installedPage, 'More');
+  await standaloneNav.getByRole('link', { name: 'Recipes' }).click();
+  await expect(installedPage).toHaveURL(base + '/recipes');
   await installedPage.getByRole('link', { name: 'Classic Champagne Vinaigrette' }).click();
   const installedFooter = installedPage.locator('.recipe-feedback-footer');
   await installedFooter.getByRole('button', { name: 'Issue reported' }).click();

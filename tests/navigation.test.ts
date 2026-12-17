@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { effectivePermissions } from '@/lib/permissions';
-import { navigationActive, navigationItems } from '@/lib/navigation';
+import { mobileNavigationItems, navigationActive, navigationItems } from '@/lib/navigation';
 
 it('lists the destinations for Super Users', () => {
   expect(navigationItems({ role: 'SUPER_USER' }).map(link => link.label)).toEqual([
@@ -25,4 +25,11 @@ it('offers the review queue only to a Super User or an explicitly authorised sta
 it('keeps chart reading available while requiring an explicit editing grant', () => {
   expect(effectivePermissions('ADMINISTRATOR')).not.toContain('allergens.edit');
   expect(effectivePermissions('ADMINISTRATOR', { 'allergens.edit': true })).toContain('allergens.edit');
+});
+
+it('keeps mobile shortcuts in order and filters them out of More', () => {
+  const actor = { role: 'SUPER_USER' as const };
+  expect(mobileNavigationItems(actor).map(link => link.mobileLabel)).toEqual(['Recipes', 'Allergens', 'Noticeboard']);
+  expect(navigationItems(actor, true).map(link => link.label)).toEqual(['Recipe Feedback', 'User Management', 'Access Settings', 'Settings']);
+  expect(mobileNavigationItems({ role: 'CHEF', permissions: [] }).map(link => link.allowed)).toEqual([false, true, true]);
 });

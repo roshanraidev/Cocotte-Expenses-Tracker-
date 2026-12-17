@@ -3,9 +3,9 @@ import Link from 'next/link';
 import { InstallApp } from './install-app';
 import {usePathname} from 'next/navigation';
 import {useEffect,useRef,useState,useSyncExternalStore,type ReactNode} from 'react';
-import {ChefHat,PanelLeftClose,PanelLeftOpen,UserRound,X} from 'lucide-react';
+import {ChefHat,Menu,PanelLeftClose,PanelLeftOpen,UserRound,X} from 'lucide-react';
 import {Navigation,navigationIcons} from './navigation';
-import {navigationActive,navigationItems} from '@/lib/navigation';
+import {mobileNavigationItems,navigationActive,navigationItems} from '@/lib/navigation';
 import {can,type Permission} from '@/lib/permissions';
 import {useFeedbackRefresh} from './use-feedback-refresh';
 import { useNoticeboard } from './use-noticeboard';
@@ -16,8 +16,8 @@ export function ApplicationShell({children,brand,account,admin,permissions}:{chi
  const path=usePathname(),collapsed=useSyncExternalStore(subscribe,snapshot,()=>false),sheet=useRef<HTMLDialogElement>(null),more=useRef<HTMLButtonElement>(null),content=useRef<HTMLDivElement>(null),shell=useRef<HTMLDivElement>(null),accountMenu=useRef<HTMLDetailsElement>(null);
  const [pageTitle,setPageTitle]=useState('');
  const actor={role:admin?'SUPER_USER' as const:'CHEF' as const,permissions};
- const links=navigationItems(actor),shortcuts=links.filter(link=>link.icon==='recipes');
- const moreActive=!shortcuts.some(l=>navigationActive(l.href,path));
+ const links=navigationItems(actor),shortcuts=mobileNavigationItems(actor);
+ const moreActive=!shortcuts.some(l=>l.allowed&&navigationActive(l.href,path));
  const current=links.find(l=>navigationActive(l.href,path));
  useEffect(()=>{
   const container=content.current;if(!container)return;
@@ -84,13 +84,30 @@ export function ApplicationShell({children,brand,account,admin,permissions}:{chi
    {account}
   </aside>
   <div ref={content} className="shell-content"><main id="main-content" className="workspace" tabIndex={-1}>{children}</main></div>
-  <nav className="mobile-bottom" aria-label="Mobile navigation" style={{gridTemplateColumns:`repeat(${shortcuts.length+1},minmax(0,1fr))`}}>
-   {shortcuts.map(({href,label,icon})=>{const Icon=navigationIcons[icon];return <Link key={href} href={href} aria-current={navigationActive(href,path)?'page':undefined}><Icon size={21}/><span>{label}</span></Link>;})}
-   <button ref={more} onClick={()=>sheet.current?.showModal()} aria-label="More navigation" aria-haspopup="dialog" aria-controls="mobile-more" className={moreActive?'more-active':''}><ChefHat size={23}/><span>More</span></button>
+  <nav className="mobile-bottom" aria-label="Mobile navigation">
+   {shortcuts.map(({href,mobileLabel,icon,allowed})=>{
+    const Icon=navigationIcons[icon];
+    const badge=icon==='noticeboard'&&notices.unread>0;
+    const item=<>
+     <span className="mobile-nav-icon">
+      <Icon size={21} strokeWidth={1.7} aria-hidden="true"/>
+      {badge&&<span className="mobile-notice-count" aria-hidden="true">{notices.unread>99?'99+':notices.unread}</span>}
+     </span>
+     <span>{mobileLabel}</span>
+    </>;
+    return allowed
+      ? <Link key={href} href={href} aria-current={navigationActive(href,path)?'page':undefined}
+          aria-label={badge?`${mobileLabel}, ${notices.unread} unread ${notices.unread===1?'announcement':'announcements'}`:undefined}>{item}</Link>
+      : <button key={href} type="button" disabled>{item}</button>;
+   })}
+   <button ref={more} type="button" onClick={()=>sheet.current?.showModal()} aria-label="More navigation"
+      aria-current={moreActive&&current?'page':undefined} aria-haspopup="dialog" aria-controls="mobile-more">
+    <Menu size={21} strokeWidth={1.7} aria-hidden="true"/><span>More</span>
+   </button>
   </nav>
   <dialog ref={sheet} id="mobile-more" className="navigation-sheet" aria-labelledby="more-heading" onClose={()=>more.current?.focus({preventScroll:true})} onClick={e=>{if(e.target===e.currentTarget)sheet.current?.close();}}>
    <div className="sheet-heading"><h2 id="more-heading">Menu</h2><button autoFocus className="shell-toggle" aria-label="Close navigation" onClick={()=>sheet.current?.close()}><X size={22}/></button></div>
-   <div className="sheet-body" onClick={e=>{if((e.target as HTMLElement).closest('a'))sheet.current?.close();}}>{nav}{account}<InstallApp/></div>
+   <div className="sheet-body" onClick={e=>{if((e.target as HTMLElement).closest('a'))sheet.current?.close();}}><Navigation actor={actor} feedbackCount={feedback?.count} moreOnly/>{account}<InstallApp/></div>
   </dialog>
  </div>;
 }
