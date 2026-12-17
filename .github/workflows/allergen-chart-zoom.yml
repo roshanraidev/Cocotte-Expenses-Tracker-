@@ -24,7 +24,7 @@ jobs:
           ssh -i "$RUNNER_TEMP/cocotte-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/cocotte-host" ubuntu@"$AWS_HOST" bash -se <<'REMOTE'
           set -euo pipefail
           umask 077
-          sha=145409818c783067ddcc00f54158ded9f5cca853
+          sha=aee3caa087d9e386d059c09affb49adbef0e917b
           oldsha=e0a5df0aa1f804440d17f705eac0bd89be16749b
           backup=/home/ubuntu/.local/state/cocotte/backups/recipe-release.PZZzRvpM
           release="$(mktemp -d "$HOME/cocotte-recipe-release-${sha:0:12}.XXXXXXXX")"
