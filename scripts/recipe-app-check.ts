@@ -746,7 +746,7 @@ try {
   await tabletChart.goto(base + '/allergen-chart');
   const tabletRegion = tabletChart.getByRole('region', { name: 'Scrollable allergen chart' });
   const tabletFit = () => tabletRegion.evaluate(el => el.scrollWidth <= el.clientWidth + 1);
-  const tabletZoom = tabletChart.getByLabel('Chart zoom level');
+  const tabletZoom = tabletChart.getByRole('status', { name: 'Chart zoom level' });
   await expect.poll(tabletFit).toBe(true);
   const tabletPortrait = Number.parseInt(await tabletZoom.innerText(), 10);
   await tabletChart.setViewportSize({ width: 1024, height: 768 });
