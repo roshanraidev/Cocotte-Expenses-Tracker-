@@ -8,10 +8,10 @@ import type { PermissionActor } from '@/lib/permissions';
 
 export const navigationIcons = { recipes: BookOpen, allergens: Table2, noticeboard: Megaphone, feedback: Flag, users: Users, access: ShieldCheck, settings: Settings2 };
 
-export function Navigation({ actor, feedbackCount, unreadNotices }: { actor: PermissionActor; feedbackCount?: number; unreadNotices?: number }) {
+export function Navigation({ actor, feedbackCount, unreadNotices, moreOnly }: { actor: PermissionActor; feedbackCount?: number; unreadNotices?: number; moreOnly?: boolean }) {
   const pathname = usePathname();
   return <nav aria-label="Main navigation" className="space-y-1">
-    {navigationItems(actor).map(({ href, label, icon }) => {
+    {navigationItems(actor, moreOnly).map(({ href, label, icon }) => {
       const Icon = navigationIcons[icon];
       const active = navigationActive(href, pathname);
       return <Link key={href} href={href} title={label} aria-current={active ? 'page' : undefined} className={`nav-item ${active ? 'nav-active' : ''}`}>
