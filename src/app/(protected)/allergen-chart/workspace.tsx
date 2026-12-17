@@ -12,6 +12,7 @@ import { formatSigningDate, signatureSchema, type Signature } from '@/lib/allerg
 import { changeAllergenChart, updateChefSignature } from './actions';
 import { SignaturePad } from './signature-pad';
 import { CellEditor } from './cell-editor';
+import { ChartViewport } from './chart-viewport';
 import { ChartTable } from './chart-table';
 
 type Version = { revision: number; document: ChartDocument; verifierName: string | null; publishedAt: string | null; signature: Signature | null };
@@ -401,9 +402,11 @@ export function ChartWorkspace({ published: serverPublication, working, editable
           aria-describedby={!hasSigningInk || !verified ? "verification-required" : undefined} onClick={() => void perform('publish')}>Confirm and publish</button>
       </div>
     </section>}
-    {shown && <fieldset disabled={busy} className="allergen-chart-frame"><div className="allergen-scroll allergen-screen" role="region" aria-label="Scrollable allergen chart" tabIndex={0}>
-      {shown.categories.length ? <ChartTable chart={shown} verified={mode === 'view' ? signature : undefined} editor={editor} /> : <p>No dishes match.</p>}
-    </div></fieldset>}
+    {shown && <fieldset disabled={busy} className="allergen-chart-frame">
+      {shown.categories.length ? <ChartViewport editing={editing}>
+        <ChartTable chart={shown} verified={mode === 'view' ? signature : undefined} editor={editor} />
+      </ChartViewport> : <p>No dishes match.</p>}
+    </fieldset>}
     {mode === 'view' && published && <div className="allergen-print"><ChartTable chart={published.document} verified={signature} /></div>}
     {selected && selectedDish && <CellEditor key={selected.dishId + ':' + selected.column}
       canVerify={!!signer} cell={selectedDish.cells[selected.column]} label={selectedDish.name + ' · ' + columns[selected.column]}
