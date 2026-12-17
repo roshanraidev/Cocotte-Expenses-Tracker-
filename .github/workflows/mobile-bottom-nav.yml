@@ -26,7 +26,7 @@ jobs:
           umask 077
           sha=e0a5df0aa1f804440d17f705eac0bd89be16749b
           oldsha=66a09f85765eda32f19ba9143c48afd7ae93046e
-          backup=/home/ubuntu/.local/state/cocotte/backups/recipe-release.PJQcd4Pr
+          backup=/home/ubuntu/.local/state/cocotte/backups/recipe-release.GIZsJaPJ
           release="$(mktemp -d "$HOME/cocotte-recipe-release-${sha:0:12}.XXXXXXXX")"
           old="$(systemctl show cocotte.service -p WorkingDirectory --value)"
           test -d "$old"
@@ -81,14 +81,20 @@ jobs:
             try {
               await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
               const report = (await client.query(fs.readFileSync(backup+'/counts.sql','utf8'))).rows[0];
-              if (JSON.stringify(report)!==fs.readFileSync(backup+'/counts.json','utf8')) throw Error('Backup and live row counts differ');
+              if (JSON.stringify(report)!==fs.readFileSync(backup+'/counts.json','utf8')) {
+                console.error('Backup and live row counts differ:', fs.readFileSync(backup+'/counts.json','utf8'), JSON.stringify(report));
+                throw Error('Backup and live row counts differ');
+              }
               const tables = ['Restaurant','Recipe','RecipeType','RecipeComponent','User','RestaurantRecipeLibrary','UserRecipeLibrary','AccessRolePolicy','RecipeFeedback','RecipeFeedbackEvent','AllergenChartVersion','AllergenChartCategory','AllergenChartDish','AllergenChartCell','AllergenChartChange','AllergenChefSignature','KitchenNotice','KitchenNoticeAttachment','KitchenNoticeReceipt'];
               const chart = (await client.query(`SELECT count(*)::int AS versions,
                 max(revision)::int AS "workingRevision", max(revision) FILTER (WHERE "publishedAt" IS NOT NULL)::int AS "publishedRevision"
                 FROM "AllergenChartVersion"`)).rows[0];
               console.log('Chart versions:', phase, JSON.stringify(chart));
               const ledger = (await client.query('SELECT migration_name,finished_at,rolled_back_at FROM "_prisma_migrations" ORDER BY started_at')).rows;
-              if (JSON.stringify(ledger)!==JSON.stringify(JSON.parse(fs.readFileSync(backup+'/migration-ledger.json')))) throw Error('Migration ledger changed');
+              if (JSON.stringify(ledger)!==JSON.stringify(JSON.parse(fs.readFileSync(backup+'/migration-ledger.json')))) {
+                console.error('Migration ledger differs from the verified backup.');
+                throw Error('Migration ledger changed');
+              }
               const fingerprints = {};
               for (const table of tables) {
                 const fields = table==='User' ? "to_jsonb(t)-'lastLoginAt'-'updatedAt'" : 'to_jsonb(t)';
@@ -98,7 +104,14 @@ jobs:
                 fingerprints[table] = hash.digest('hex');
               }
               if (phase==='before') fs.writeFileSync(backup+'/cutover-integrity.json',JSON.stringify(fingerprints));
-              else if (JSON.stringify(fingerprints)!==fs.readFileSync(backup+'/cutover-integrity.json','utf8')) throw Error('Retained record fingerprint mismatch');
+              else {
+                const previous=JSON.parse(fs.readFileSync(backup+'/cutover-integrity.json','utf8'));
+                const changed=tables.filter(table=>fingerprints[table]!==previous[table]);
+                if (changed.length) {
+                  console.error('Retained fingerprints changed:', changed.join(', '));
+                  throw Error('Retained record fingerprint mismatch');
+                }
+              }
               await client.query('ROLLBACK');
               console.log('Retained counts and fingerprints checked:',phase,JSON.stringify(report));
             } finally {await client.end();}
