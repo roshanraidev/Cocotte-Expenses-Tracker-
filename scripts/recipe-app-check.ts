@@ -465,8 +465,8 @@ try {
   const saveStatus = page.locator('#draft-save-status');
   await expect(saveStatus).toHaveText('All changes saved');
   await expect(page.getByRole('button', { name: 'Save draft' })).toBeDisabled();
-  await expect(page.getByRole('progressbar', { name: '140 cells remain unverified' })).toBeVisible();
-  await expect(page.locator('#main-content').getByText('140 cells need Head Chef review.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: '691 cells remain unverified' })).toBeVisible();
+  await expect(page.locator('#main-content').getByText('691 cells need Head Chef review.', { exact: true })).toBeVisible();
   const chartTable = page.locator('.allergen-screen .allergen-grid');
   await expect(chartTable.locator('.allergen-dish')).toHaveCount(64);
   await expect(chartTable.locator('td.allergen-removable')).toHaveCount(5);
@@ -480,26 +480,20 @@ try {
   await page.getByRole('button', { name: 'Back to editor' }).click();
   await expect(page.getByRole('button', { name: 'Review and sign' })).toBeDisabled();
   await expect(page.getByText('Set the chart date.', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Review flagged cells' }).click();
-  const flaggedReview = page.getByRole('group', { name: 'Flagged allergen cells' });
-  await expect(flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ })).toHaveCount(10);
-  const categorySelection = flaggedReview.getByRole('checkbox', { name: /Select all .* flagged cells in/ }).first();
-  await categorySelection.check();
-  const selectedCells = Number((await categorySelection.evaluate(el => el.parentElement?.textContent ?? '')).match(/all (\d+)/)?.[1]);
-  assert(selectedCells >= 14);
-  await expect(flaggedReview.getByRole('button', { name: `Confirm selected (${selectedCells})`, exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Clear selection' }).click();
-  await flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ }).first().check();
-  await expect(flaggedReview.getByRole('button', { name: 'Confirm selected (14)' })).toBeEnabled();
-  page.once('dialog', dialog => dialog.dismiss());
-  await flaggedReview.getByRole('button', { name: 'Confirm selected (14)' }).click();
-  await expect(page.getByText('140 cells need Head Chef review.', { exact: true })).toBeVisible();
+  const pendingDish = (source!.document.categories.flatMap(category => category.dishes)
+    .find(dish => dish.cells.every(cell => cell.uncertain)))!;
+  const verifyDish = page.getByRole('button', { name: `Verify dish ${pendingDish.name}`, exact: true });
+  page.once('dialog', async dialog => {
+    assert.match(dialog.message(), /ingredients, supplier specifications and cross-contact risks/);
+    await dialog.dismiss();
+  });
+  await verifyDish.click();
+  await expect(page.getByText('691 cells need Head Chef review.', { exact: true })).toBeVisible();
   await page.route('**/allergen-chart', route => route.request().method() === 'POST' ? route.abort() : route.continue());
   page.once('dialog', dialog => dialog.accept());
-  await flaggedReview.getByRole('button', { name: 'Confirm selected (14)' }).click();
+  await verifyDish.click();
   await expect(saveStatus).toHaveText('Unsaved changes');
-  await expect(flaggedReview.getByRole('checkbox', { name: /Select flagged cells for/ })).toHaveCount(9);
-  await expect(page.getByText('126 cells need Head Chef review.', { exact: true })).toBeVisible();
+  await expect(page.getByText('677 cells need Head Chef review.', { exact: true })).toBeVisible();
   await expect(saveStatus).toHaveText('Save failed');
   await expect(page.getByRole('button', { name: 'Save draft' })).toBeEnabled();
   await page.unroute('**/allergen-chart');
@@ -519,6 +513,8 @@ try {
     assert.equal(change.previousRemovable, change.newRemovable);
     assert.equal(change.previousUncertain, true);
     assert.equal(change.newUncertain, false);
+    assert.equal(change.previousConfirmedAbsent, false);
+    assert.equal(change.newConfirmedAbsent, true);
   }
   const chartDateInput = page.getByLabel('Chart date');
   await page.route('**/allergen-chart', async route => {
@@ -538,16 +534,25 @@ try {
   await reopened.goto(base + '/allergen-chart');
   await reopened.getByRole('button', { name: 'Continue editing draft' }).click();
   await expect(reopened.getByLabel('Chart date')).toHaveValue('2026-11-30');
-  await expect(reopened.getByText('126 cells remain unverified', { exact: true })).toBeVisible();
+  await expect(reopened.getByText('677 cells remain unverified', { exact: true })).toBeVisible();
   await reopened.close();
-  // Keep the initial 64 reference values intact and explicitly acknowledge the all-blank rows for this fixture only.
-  const confirmed = structuredClone(reference);
-  confirmed.chartDate = '2026-11-30';
-  for (const category of confirmed.categories) for (const dish of category.dishes) for (const cell of dish.cells) cell.uncertain = false;
-  const nextRevision = await saveChart(reviewer, autosaved.revision, confirmed);
-  assert.equal(nextRevision, autosaved.revision + 1);
-  await page.reload();
-  await page.getByRole('button', { name: 'Continue editing draft', exact: true }).click();
+  const individual = chartTable.getByRole('button', { name: /Unknown.*Needs Head Chef review/ }).first();
+  await individual.click();
+  const individualEditor = page.getByRole('dialog');
+  await individualEditor.getByLabel(/I checked the ingredients/).check();
+  await individualEditor.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByText('676 cells remain unverified', { exact: true })).toBeVisible();
+  for (const category of source!.document.categories) {
+    const verifyCategory = page.getByRole('button', { name: `Verify category ${category.name}`, exact: true });
+    if (await verifyCategory.count()) {
+      page.once('dialog', dialog => dialog.accept());
+      await verifyCategory.click();
+    }
+  }
+  await expect(page.getByText('0 cells remain unverified', { exact: true })).toBeVisible();
+  await expect(saveStatus).toHaveText('All changes saved');
+  const confirmed = (await workingChart('restaurant'))!.document;
+  assert.equal(confirmed.categories.flatMap(category => category.dishes.flatMap(dish => dish.cells)).filter(cell => cell.confirmedAbsent).length, 691);
   const orangeCell = chartTable.getByRole('button', { name: 'Warm Baguette, Salted Butter · Milk · X · Can be removed' });
   await orangeCell.click();
   const cellDialog = page.getByRole('dialog', { name: 'Warm Baguette, Salted Butter · Milk' });

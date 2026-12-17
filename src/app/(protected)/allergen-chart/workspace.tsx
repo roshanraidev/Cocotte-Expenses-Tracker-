@@ -6,7 +6,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import { PublicationRefresh } from './publication-refresh';
 import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react';
 import {
-  changedCells, columns, emptyCell, makeDraftPatch, uncertainCount, type ChartCell, type ChartDish, type ChartDocument,
+  cellDescription, changedCells, columns, emptyCell, makeDraftPatch, needsReview, uncertainCount, verifyCell, type ChartCell, type ChartDish, type ChartDocument,
 } from '@/lib/allergen-chart/document';
 import { formatSigningDate, signatureSchema, type Signature } from '@/lib/allergen-chart/signature';
 import { changeAllergenChart, updateChefSignature } from './actions';
@@ -59,8 +59,6 @@ export function ChartWorkspace({ published: serverPublication, working, editable
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [initialFlagged, setInitialFlagged] = useState(0);
-  const [reviewing, setReviewing] = useState(false);
-  const [reviewSelection, setReviewSelection] = useState<Set<string>>(new Set());
   const [stale, setStale] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -211,8 +209,6 @@ export function ChartWorkspace({ published: serverPublication, working, editable
     setSaveFailed(false);
     setInitialFlagged(uncertainCount(saved.document));
     baseline.current = saved.document;
-    setReviewing(false);
-    setReviewSelection(new Set());
     setStale(false);
     setDirty(false);
     setSearch('');
@@ -226,6 +222,20 @@ export function ChartWorkspace({ published: serverPublication, working, editable
     setSelected(null);
     cellButton.current?.focus();
   }
+
+  const verifyDishes = useCallback((label: string, dishes: ChartDish[]) => {
+    const targets = dishes.filter(dish => !dish.archived);
+    const remaining = targets.flatMap(dish => dish.cells).filter(cell => verifyCell(cell) !== cell);
+    if (!remaining.length || !window.confirm(
+      `Verify ${remaining.length} cells for ${label}? I checked the ingredients, supplier specifications and cross-contact risks. ` +
+      'I confirm the existing markings and that no allergen was identified for the blank cells being verified. ' +
+      'Leave any unconfirmed information for individual review.'
+    )) return;
+    const ids = new Set(targets.map(dish => dish.id));
+    mutate(document => ({ ...document, categories: document.categories.map(category => ({
+      ...category, dishes: category.dishes.map(dish => ids.has(dish.id) ? { ...dish, cells: dish.cells.map(verifyCell) } : dish),
+    })) }));
+  }, [mutate]);
 
   const editor = useMemo(() => editing && draft ? {
     category: (category: ChartDocument['categories'][number], index: number) => {
@@ -243,6 +253,9 @@ export function ChartWorkspace({ published: serverPublication, working, editable
           ...entry, dishes: [...entry.dishes, { id: crypto.randomUUID(), name: 'New dish', archived: false, underlined: false,
             cells: columns.map(() => ({ ...emptyCell, uncertain: true })) }],
         }))}>Add dish</button>
+        {signer && category.dishes.some(dish => !dish.archived && dish.cells.some(cell => verifyCell(cell) !== cell)) &&
+          <button type="button" className="btn btn-secondary" aria-label={`Verify category ${category.name}`}
+            onClick={() => verifyDishes(category.name, category.dishes)}>Verify category</button>}
       </div>;
     },
     dish: (category: ChartDocument['categories'][number], dish: ChartDocument['categories'][number]['dishes'][number], index: number) => {
@@ -256,21 +269,23 @@ export function ChartWorkspace({ published: serverPublication, working, editable
         <Reorder label={dish.name} index={index} count={category.dishes.length} move={to => order(index, to)} start={() => { drag.current = { id: dish.id, category: category.id }; }} />
         <input aria-label={'Dish name · ' + category.name + ' · ' + (index + 1)} value={dish.name} maxLength={120}
           onChange={event => changeDish(dish.id, entry => ({ ...entry, name: event.target.value }))} />
+        {signer && !dish.archived && dish.cells.some(cell => verifyCell(cell) !== cell) &&
+          <button type="button" className="underline" aria-label={`Verify dish ${dish.name}`} onClick={() => verifyDishes(dish.name, [dish])}>Verify dish</button>}
         <button type="button" className="underline allergen-archive" onClick={() => changeDish(dish.id, entry => ({ ...entry, archived: !entry.archived }))}>{dish.archived ? 'Restore' : 'Archive'}</button>
       </div>;
     },
     cell: (dish: ChartDocument['categories'][number]['dishes'][number], column: number) => {
       const cell = dish.cells[column];
       return <button type="button" className="allergen-cell-button" disabled={dish.archived}
-        aria-label={`${dish.name} · ${columns[column]} · ${cell.value || 'Not recorded'}${cell.removable ? ' · Can be removed' : ''}${cell.uncertain ? ' · Needs Head Chef review' : ''}`}
+        aria-label={`${dish.name} · ${columns[column]} · ${cellDescription(cell)}${cell.removable ? ' · Can be removed' : ''}${needsReview(cell) ? ' · Needs Head Chef review' : ''}`}
         onClick={event => {
           const rect = event.currentTarget.getBoundingClientRect();
           cellButton.current = event.currentTarget;
           setSelected({ dishId: dish.id, column, x: Math.max(8, Math.min(rect.left, innerWidth - 320)),
             y: Math.max(8, Math.min(rect.bottom, innerHeight - 350)) });
-        }}>{cell.value}{cell.uncertain && <sup aria-hidden="true">?</sup>}</button>;
+        }}>{cell.value}{needsReview(cell) && <sup aria-hidden="true">?</sup>}</button>;
     },
-  } : undefined, [editing, draft, mutate, changeCategory, changeDish]);
+  } : undefined, [editing, draft, mutate, changeCategory, changeDish, signer, verifyDishes]);
   const selectedDish = selected && draft?.categories.flatMap(category => category.dishes).find(dish => dish.id === selected.dishId);
   const signature = published?.verifierName && published.publishedAt ? { name: published.verifierName, publishedAt: published.publishedAt, signature: published.signature } : undefined;
 
@@ -284,36 +299,6 @@ export function ChartWorkspace({ published: serverPublication, working, editable
     flagged > 0 && `${flagged} cells need Head Chef review.`,
     !draft?.categories.some(category => category.dishes.some(dish => !dish.archived)) && 'Add at least one active dish.',
   ].filter(Boolean);
-  const reviewCategories = useMemo(() => reviewing ? draft?.categories.map(category => ({
-    ...category, dishes: category.dishes.filter(dish => !dish.archived && dish.cells.some(cell => cell.uncertain)),
-  })).filter(category => category.dishes.length) ?? [] : [], [draft, reviewing]);
-
-  function flaggedKeys(dishes: ChartDish[]) {
-    return dishes.flatMap(dish => dish.cells.flatMap((cell, column) => cell.uncertain ? [dish.id + ':' + column] : []));
-  }
-
-  function changeSelection(keys: string[], checked: boolean) {
-    setReviewSelection(previous => {
-      const next = new Set(previous);
-      for (const key of keys) {
-        if (checked) next.add(key);
-        else next.delete(key);
-      }
-      return next;
-    });
-  }
-
-  function confirmSelectedCells() {
-    if (!reviewSelection.size || !window.confirm(`I have reviewed all ${reviewSelection.size} selected cells. Confirm review? Values and highlighting will be kept. Blank cells will remain unrecorded.`)) return;
-    mutate(document => ({ ...document, categories: document.categories.map(category => ({
-      ...category, dishes: category.dishes.map(dish => ({
-        ...dish, cells: dish.cells.map((cell, column) => cell.uncertain && reviewSelection.has(dish.id + ':' + column)
-          ? { ...cell, uncertain: false } : cell),
-      })),
-    })) }));
-    setReviewSelection(new Set());
-  }
-
   return <section className="allergen-page">
     {mode === 'view' && <PublicationRefresh revision={published?.revision ?? null} />}
     <h1 className="page-title allergen-toolbar">Allergen Chart</h1>
@@ -368,15 +353,11 @@ export function ChartWorkspace({ published: serverPublication, working, editable
       {mode !== 'view' && !!publicationReasons.length && <ul id="publication-reasons" aria-label="Reasons publication is unavailable">
         {publicationReasons.map(reason => <li key={String(reason)}>{reason}</li>)}
       </ul>}
-      <p>Blank cells mean allergen information is unrecorded.</p>
+      {editing && <p>Use Verify dish or Verify category after checking every cell. A verified blank means no allergen was identified.</p>}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
     </div>
     {editing && draft && <div className="allergen-toolbar flex flex-wrap items-end gap-2 mb-3">
-      <button type="button" className="btn btn-secondary" disabled={busy || (!flagged && !reviewing)} aria-pressed={reviewing}
-        onClick={() => { setReviewing(!reviewing); setReviewSelection(new Set()); }}>
-        {reviewing ? 'Show full chart' : 'Review flagged cells'}
-      </button>
       <label>Chart date<input type="date" value={draft.chartDate} disabled={busy} onChange={event => mutate(document => ({ ...document, chartDate: event.target.value }))} /></label>
       <button className="btn btn-secondary" disabled={busy} onClick={() => mutate(document => ({
         ...document, categories: [...document.categories, { id: crypto.randomUUID(), name: 'New category', dishes: [] }],
@@ -387,7 +368,7 @@ export function ChartWorkspace({ published: serverPublication, working, editable
       <p>{changes.length} changed allergen cells compared with the published chart.</p>
       {!!changes.length && <details><summary>View changed cells</summary>
         <ul className="allergen-change-list">{changes.map(change => <li key={change.dishId + ':' + change.column}>
-          {change.dishName} · {columns[change.column]} · {change.previousValue || 'Blank'} → {change.newValue || 'Blank'}
+          {change.dishName} · {columns[change.column]} · {change.previousValue || (change.previousConfirmedAbsent ? 'No identified allergen' : 'Unknown')} → {change.newValue || (change.newConfirmedAbsent ? 'No identified allergen' : 'Unknown')}
           {' · Removable '}{change.previousRemovable ? 'yes' : 'no'} → {change.newRemovable ? 'yes' : 'no'}
         </li>)}</ul>
       </details>}
@@ -420,50 +401,12 @@ export function ChartWorkspace({ published: serverPublication, working, editable
           aria-describedby={!hasSigningInk || !verified ? "verification-required" : undefined} onClick={() => void perform('publish')}>Confirm and publish</button>
       </div>
     </section>}
-    {editing && reviewing && <fieldset disabled={busy} className="allergen-toolbar allergen-review" aria-label="Flagged allergen cells">
-      <p>Select checked cells individually, by dish or by category. Confirm only after checking every selected cell. Confirmed reviews save automatically. Blank values stay unrecorded.</p>
-      <button type="button" className="btn" disabled={!reviewSelection.size} onClick={confirmSelectedCells}>
-        Confirm selected ({reviewSelection.size})
-      </button>
-      {!!reviewSelection.size && <button type="button" className="btn btn-secondary ml-2" onClick={() => setReviewSelection(new Set())}>Clear selection</button>}
-      {!reviewCategories.length && <p>No active dishes need review.</p>}
-      {reviewCategories.map(category => {
-        const categoryKeys = flaggedKeys(category.dishes);
-        return <fieldset key={category.id}>
-          <legend>{category.name}</legend>
-          <label className="allergen-check mb-2">
-            <input type="checkbox" checked={categoryKeys.every(key => reviewSelection.has(key))}
-              onChange={event => changeSelection(categoryKeys, event.currentTarget.checked)} />
-            Select all {categoryKeys.length} flagged cells in {category.name}
-          </label>
-          {category.dishes.map(dish => {
-            const dishKeys = flaggedKeys([dish]);
-            return <fieldset key={dish.id}>
-              <legend>{dish.name}</legend>
-              <label className="allergen-check mb-2">
-                <input type="checkbox" checked={dishKeys.every(key => reviewSelection.has(key))}
-                  onChange={event => changeSelection(dishKeys, event.currentTarget.checked)} />
-                Select flagged cells for {dish.name}
-              </label>
-              <div className="allergen-review-options">{dish.cells.map((cell, column) => {
-                if (!cell.uncertain) return null;
-                const key = dish.id + ':' + column;
-                return <label className="allergen-check" key={key}>
-                  <input type="checkbox" checked={reviewSelection.has(key)} onChange={event => changeSelection([key], event.currentTarget.checked)} />
-                  {columns[column]} · {cell.value || 'Not recorded'}{cell.removable && ' · Can be removed'}
-                </label>;
-              })}</div>
-            </fieldset>;
-          })}
-        </fieldset>;
-      })}
-    </fieldset>}
-    {shown && !(editing && reviewing) && <fieldset disabled={busy} className="allergen-chart-frame"><div className="allergen-scroll allergen-screen" role="region" aria-label="Scrollable allergen chart" tabIndex={0}>
+    {shown && <fieldset disabled={busy} className="allergen-chart-frame"><div className="allergen-scroll allergen-screen" role="region" aria-label="Scrollable allergen chart" tabIndex={0}>
       {shown.categories.length ? <ChartTable chart={shown} verified={mode === 'view' ? signature : undefined} editor={editor} /> : <p>No dishes match.</p>}
     </div></fieldset>}
     {mode === 'view' && published && <div className="allergen-print"><ChartTable chart={published.document} verified={signature} /></div>}
     {selected && selectedDish && <CellEditor key={selected.dishId + ':' + selected.column}
-      cell={selectedDish.cells[selected.column]} label={selectedDish.name + ' · ' + columns[selected.column]}
+      canVerify={!!signer} cell={selectedDish.cells[selected.column]} label={selectedDish.name + ' · ' + columns[selected.column]}
       x={selected.x} y={selected.y} close={closeCell} apply={(cell: ChartCell) => {
         changeDish(selected.dishId, dish => ({ ...dish, cells: dish.cells.map((old, index) => index === selected.column ? cell : old) }));
         closeCell();

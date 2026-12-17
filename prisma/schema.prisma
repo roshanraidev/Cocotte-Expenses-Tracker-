@@ -329,6 +329,7 @@ model AllergenChartCell {
   value     String
   removable Boolean           @default(false)
   uncertain Boolean           @default(false)
+  confirmedAbsent Boolean     @default(false)
   dish      AllergenChartDish @relation(fields: [versionId, dishId], references: [versionId, id], onDelete: Restrict)
 
   @@id([versionId, dishId, column])
@@ -347,6 +348,8 @@ model AllergenChartChange {
   newRemovable      Boolean
   previousUncertain Boolean
   newUncertain      Boolean
+  previousConfirmedAbsent Boolean @default(false)
+  newConfirmedAbsent Boolean @default(false)
 
   @@index([versionId])
 }
